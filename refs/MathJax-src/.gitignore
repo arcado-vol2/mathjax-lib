@@ -1,0 +1,12 @@
+*~
+node_modules
+coverage
+/components/mjs/**/lib
+/components/cjs
+/cjs
+/mjs
+/bundle
+/bundle-cjs
+/testsuite/js
+/testsuite/lib/localstorage
+/lab/sre.js

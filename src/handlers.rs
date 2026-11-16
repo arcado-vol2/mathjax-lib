@@ -1,0 +1,949 @@
+//! One function per MathJax `BaseMethods` handler, referenced from the generated tables.
+
+use crate::ErrorKind;
+use crate::base_map::*;
+use crate::node::*;
+use crate::parser::*;
+use crate::token::*;
+use std::borrow::Cow;
+
+type Flowing = Res<Flow>;
+
+/// `cmex10` height plus depth over .85, as in MathJax.
+const P_HEIGHT: f32 = 1.2 / 0.85;
+const PRIMES: [&str; 4] = ["\u{2032}", "\u{2033}", "\u{2034}", "\u{2057}"];
+
+fn push(list: &mut Vec<Node>, node: Node) -> Flowing {
+    list.push(node);
+    Ok(Flow::Continue)
+}
+
+fn with_atom(atom: AtomKind, kind: NodeKind) -> Node {
+    Node { atom: Some(atom), kind, raw_pos: 0 }
+}
+
+fn fix_movable_limits(node: &mut Node) {
+    if let NodeKind::Operator { movable_limits, .. } | NodeKind::Op { movable_limits, .. } = &mut node.kind {
+        *movable_limits = false;
+    }
+}
+
+fn empty_base() -> Node {
+    Node::new(NodeKind::Identifier { content: Cow::Borrowed(""), font: FontStyle::Italic })
+}
+
+fn hex_char(hex: &str) -> String {
+    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(String::from).unwrap_or_default()
+}
+
+fn script(p: &mut Parser, list: &mut Vec<Node>, sup: bool) -> Flowing {
+    let base = list.pop().unwrap_or_else(empty_base);
+    let arg = Box::new(p.parse_arg()?);
+    let double = || p.error(if sup { ErrorKind::DoubleExponent } else { ErrorKind::DoubleSubscripts });
+    let Node { atom, kind, raw_pos } = base;
+    let kind = match kind {
+        NodeKind::Script { base, sub, sup: Some(prime) }
+            if sup && matches!(&prime.kind, NodeKind::Operator { content, .. } if PRIMES.contains(&content.as_ref())) =>
+        {
+            NodeKind::Script { base, sub, sup: Some(Box::new(Node::row(vec![*prime, *arg]))) }
+        }
+        NodeKind::Script { base, sub, sup: None } if sup => NodeKind::Script { base, sub, sup: Some(arg) },
+        NodeKind::Script { base, sub: None, sup: upper } if !sup => NodeKind::Script { base, sub: Some(arg), sup: upper },
+        NodeKind::UnderOver { base, under, over: None, scripts: true } if sup => {
+            NodeKind::UnderOver { base, under, over: Some(arg), scripts: true }
+        }
+        NodeKind::UnderOver { base, under: None, over, scripts: true } if !sup => {
+            NodeKind::UnderOver { base, under: Some(arg), over, scripts: true }
+        }
+        NodeKind::Script { .. } | NodeKind::UnderOver { scripts: true, .. } => return Err(double()),
+        kind => {
+            let base = Box::new(Node { atom, kind, raw_pos });
+            let (lower, upper) = if sup { (None, Some(arg)) } else { (Some(arg), None) };
+            if matches!(base.kind, NodeKind::Operator { limits: true, .. } | NodeKind::Op { limits: true, .. }) {
+                NodeKind::UnderOver { base, under: lower, over: upper, scripts: true }
+            } else {
+                NodeKind::Script { base, sub: lower, sup: upper }
+            }
+        }
+    };
+    push(list, Node { atom, kind, raw_pos })
+}
+
+pub fn open(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let saved = p.env.clone();
+    p.env.in_table = false;
+    let result = p.parse_list(false);
+    p.env = saved;
+    match result? {
+        (body, Stop::Close) => push(list, with_atom(AtomKind::Ord, NodeKind::Row(body))),
+        (_, Stop::Eof) => Err(p.error(ErrorKind::MissingCloseBrace)),
+        (_, stop) => Err(p.misplaced(&stop)),
+    }
+}
+
+pub fn close(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    Ok(Flow::Stop(Stop::Close))
+}
+
+pub fn bar(_: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    let mut node = operator(name.to_string(), false);
+    node.atom = Some(AtomKind::Ord);
+    push(list, node)
+}
+
+pub fn tilde(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(list, Node::new(NodeKind::Text { content: Cow::Borrowed("\u{a0}"), font: FontStyle::Normal }))
+}
+
+pub fn space(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    Ok(Flow::Continue)
+}
+
+pub fn comment(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    Ok(Flow::Continue)
+}
+
+pub fn hash(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    Err(p.error(ErrorKind::CantUseHash))
+}
+
+pub fn superscript(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    script(p, list, true)
+}
+
+pub fn subscript(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    script(p, list, false)
+}
+
+pub fn prime(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let base = list.pop().unwrap_or_else(empty_base);
+    let mut count = 1;
+    while matches!(p.peek()?, Some(Lexeme::Char(_, '\'' | '\u{2019}'))) {
+        p.next()?;
+        count += 1;
+    }
+    let primes = PRIMES.get(count - 1).map_or_else(|| PRIMES[0].repeat(count), |s| s.to_string());
+    let prime = Box::new(operator(primes, false));
+    let Node { atom, kind, raw_pos } = base;
+    let kind = match kind {
+        NodeKind::Script { base, sub, sup: None } => NodeKind::Script { base, sub, sup: Some(prime) },
+        NodeKind::Script { .. } | NodeKind::UnderOver { over: Some(_), scripts: true, .. } => {
+            return Err(p.error(ErrorKind::DoubleExponentPrime));
+        }
+        kind => NodeKind::Script { base: Box::new(Node { atom, kind, raw_pos }), sub: None, sup: Some(prime) },
+    };
+    push(list, Node { atom, kind, raw_pos })
+}
+
+pub fn entry(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    if p.env.in_table { Ok(Flow::Stop(Stop::Cell)) } else { Err(p.misplaced(&Stop::Cell)) }
+}
+
+pub fn math_font(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let saved = p.env.clone();
+    p.env.font = font_arg(args, 0);
+    p.env.italic_font = font_arg(args, 1);
+    p.env.multi_letter = true;
+    let result = p.parse_arg();
+    p.env = saved;
+    push(list, with_atom(AtomKind::Ord, NodeKind::Row(contents(result?))))
+}
+
+pub fn set_font(p: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    p.env.font = font_arg(args, 0);
+    Ok(Flow::Continue)
+}
+
+pub fn set_style(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    Ok(Flow::Wrap(Wrap::Style(match str_arg(args, 0) {
+        Some("D") => MathStyle::Display,
+        Some("S") => MathStyle::Script,
+        Some("SS") => MathStyle::ScriptScript,
+        _ => MathStyle::Text,
+    })))
+}
+
+pub fn set_size(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    Ok(Flow::Wrap(Wrap::Size(num_arg(args, 0).unwrap_or(1.0))))
+}
+
+pub fn spacer(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    push(list, Node::new(NodeKind::Space { width: Length::em(num_arg(args, 0).unwrap_or(0.0)), no_break: false }))
+}
+
+pub fn discretionary_times(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(list, operator("\u{2062}", false))
+}
+
+pub fn allow_break(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(list, Node::new(NodeKind::Break(LineBreak::Allow)))
+}
+
+pub fn break_line(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(list, Node::new(NodeKind::Break(LineBreak::Newline)))
+}
+
+pub fn linebreak(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let kind = match args.first() {
+        Some(Arg::Break(kind)) => *kind,
+        _ => LineBreak::Good,
+    };
+    push(list, Node::new(NodeKind::Break(kind)))
+}
+
+pub fn left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    let delimiter = p.delimiter(false)?;
+    match name {
+        "right" => return Ok(Flow::Stop(Stop::Right(delimiter))),
+        "middle" => return Ok(Flow::Stop(Stop::Middle(delimiter))),
+        _ => {}
+    }
+    let saved = p.env.clone();
+    p.env.in_table = false;
+    let mut body = Vec::new();
+    let close = loop {
+        let (part, stop) = match p.parse_list(false) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                p.env = saved;
+                return Err(e);
+            }
+        };
+        body.extend(part);
+        match stop {
+            Stop::Middle(middle) => {
+                let mut node = operator(middle.unwrap_or_default(), true);
+                node.atom = Some(AtomKind::Relation);
+                body.push(node);
+            }
+            Stop::Right(close) => break close,
+            stop => {
+                p.env = saved;
+                return Err(match stop {
+                    Stop::Eof => p.error(ErrorKind::MissingRight),
+                    stop => p.misplaced(&stop),
+                });
+            }
+        }
+    };
+    p.env = saved;
+    push(list, with_atom(AtomKind::Inner, NodeKind::Fenced { open: delimiter, close, body }))
+}
+
+pub fn named_fn(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+    let content = str_arg(args, 0).unwrap_or(name).to_string();
+    push(list, with_atom(AtomKind::Operator, NodeKind::Identifier { content: content.into(), font: FontStyle::Normal }))
+}
+
+pub fn named_op(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+    let content = str_arg(args, 0).unwrap_or(name).replace("&thinsp;", "\u{2006}");
+    push(
+        list,
+        with_atom(
+            AtomKind::Operator,
+            NodeKind::Operator {
+                content: content.into(),
+                font: FontStyle::Normal,
+                stretchy: false,
+                large: false,
+                limits: true,
+                movable_limits: true,
+            },
+        ),
+    )
+}
+
+#[allow(clippy::ptr_arg)]
+pub fn limits(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let flag = bool_arg(args, 0);
+    let misplaced = |p: &Parser| p.error(ErrorKind::MisplacedLimits);
+    let Some(last) = list.last_mut() else { return Err(misplaced(p)) };
+    let is_op = |node: &Node| {
+        node.atom == Some(AtomKind::Operator) || matches!(node.kind, NodeKind::Operator { .. } | NodeKind::Op { .. })
+    };
+    let set = |node: &mut Node| match &mut node.kind {
+        NodeKind::Operator { limits, movable_limits, .. } | NodeKind::Op { limits, movable_limits, .. } => {
+            *limits = flag;
+            *movable_limits = false;
+        }
+        _ => {
+            let inner = std::mem::replace(node, empty_base());
+            *node = with_atom(
+                AtomKind::Operator,
+                NodeKind::Op { body: vec![inner], limits: flag, movable_limits: false },
+            );
+        }
+    };
+    let kind = std::mem::replace(&mut last.kind, NodeKind::Row(Vec::new()));
+    last.kind = match kind {
+        NodeKind::Script { mut base, sub, sup } if is_op(&base) => {
+            set(&mut base);
+            if flag { NodeKind::UnderOver { base, under: sub, over: sup, scripts: true } } else { NodeKind::Script { base, sub, sup } }
+        }
+        NodeKind::UnderOver { mut base, under, over, scripts: true } if is_op(&base) => {
+            set(&mut base);
+            if flag { NodeKind::UnderOver { base, under, over, scripts: true } } else { NodeKind::Script { base, sub: under, sup: over } }
+        }
+        kind => {
+            last.kind = kind;
+            if !is_op(last) {
+                return Err(misplaced(p));
+            }
+            set(last);
+            return Ok(Flow::Continue);
+        }
+    };
+    Ok(Flow::Continue)
+}
+
+pub fn over(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+    let mut open = str_arg(args, 0).map(Cow::Borrowed);
+    let mut close = str_arg(args, 1).map(Cow::Borrowed);
+    let mut thickness = None;
+    if open.is_some() || close.is_some() {
+        thickness = Some(Length::em(0.0));
+    } else if name.ends_with("withdelims") {
+        open = p.delimiter(false)?;
+        close = p.delimiter(false)?;
+    }
+    if name.starts_with("above") {
+        thickness = Some(p.dimen()?);
+    } else if name.starts_with("atop") {
+        thickness = Some(Length::em(0.0));
+    }
+    Ok(Flow::Infix(Infix { open, close, thickness }))
+}
+
+pub fn frac(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let numerator = Box::new(p.parse_arg()?);
+    let denominator = Box::new(p.parse_arg()?);
+    push(list, Node::new(NodeKind::Frac { numerator, denominator, thickness: None, open: None, close: None }))
+}
+
+pub fn sqrt(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let saved = (p.in_root, p.root_up.take(), p.root_left.take());
+    p.in_root = true;
+    let index = p.parse_optional();
+    let (up, left) = (p.root_up.take(), p.root_left.take());
+    (p.in_root, p.root_up, p.root_left) = saved;
+    let index = index?.map(Box::new);
+    let radicand = Box::new(p.parse_arg()?);
+    push(list, Node::new(NodeKind::Root { radicand, index, up, left }))
+}
+
+pub fn root(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let source = p.reader.read_up_to("of")?;
+    let mut sub = p.nested(&source);
+    sub.in_root = true;
+    let index = Some(Box::new(group(sub.parse_all()?)));
+    let radicand = Box::new(p.parse_arg()?);
+    push(list, Node::new(NodeKind::Root { radicand, index, up: sub.root_up, left: sub.root_left }))
+}
+
+pub fn move_root(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+    if !p.in_root {
+        return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
+    }
+    if if str_arg(args, 0) == Some("upRoot") { p.root_up.is_some() } else { p.root_left.is_some() } {
+        return Err(p.error(ErrorKind::MultipleMoveRoot));
+    }
+    let n: i32 = p.text_arg()?.trim().parse().map_err(|_| p.error(ErrorKind::IntegerArg))?;
+    let shift = Some(Length::em(n as f32 / 15.0));
+    if str_arg(args, 0) == Some("upRoot") { p.root_up = shift } else { p.root_left = shift }
+    Ok(Flow::Continue)
+}
+
+pub fn accent(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let mut base = p.parse_arg()?;
+    fix_movable_limits(&mut base);
+    let accent = hex_char(str_arg(args, 0).unwrap_or_default()).into();
+    push(list, with_atom(AtomKind::Ord, NodeKind::Accent { base: Box::new(base), accent, stretchy: bool_arg(args, 1) }))
+}
+
+pub fn under_over(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+    let mark = Some(Box::new(operator(hex_char(str_arg(args, 0).unwrap_or_default()), true)));
+    let base = Box::new(p.parse_arg()?);
+    let (under, over) = if name.starts_with("over") { (None, mark) } else { (mark, None) };
+    let node = Node::new(NodeKind::UnderOver { base, under, over, scripts: false });
+    if bool_arg(args, 1) {
+        return push(list, with_atom(AtomKind::Ord, NodeKind::Op { body: vec![node], limits: true, movable_limits: false }));
+    }
+    push(list, node)
+}
+
+pub fn overset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let over = Some(Box::new(p.parse_arg()?));
+    let mut base = p.parse_arg()?;
+    fix_movable_limits(&mut base);
+    push(list, Node::new(NodeKind::UnderOver { base: Box::new(base), under: None, over, scripts: false }))
+}
+
+pub fn underset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let under = Some(Box::new(p.parse_arg()?));
+    let mut base = p.parse_arg()?;
+    fix_movable_limits(&mut base);
+    push(list, Node::new(NodeKind::UnderOver { base: Box::new(base), under, over: None, scripts: false }))
+}
+
+pub fn overunderset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let over = Some(Box::new(p.parse_arg()?));
+    let under = Some(Box::new(p.parse_arg()?));
+    let mut base = p.parse_arg()?;
+    fix_movable_limits(&mut base);
+    push(list, Node::new(NodeKind::UnderOver { base: Box::new(base), under, over, scripts: false }))
+}
+
+pub fn tex_atom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let class = match args.first() {
+        Some(Arg::Atom(class)) => *class,
+        _ => AtomKind::Ord,
+    };
+    let body = contents(p.parse_arg()?);
+    let kind = match class {
+        AtomKind::Operator => NodeKind::Op { body, limits: true, movable_limits: true },
+        _ => NodeKind::Row(body),
+    };
+    push(list, with_atom(class, kind))
+}
+
+pub fn vbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let source = p.text_arg()?;
+    let mut sub = p.nested(&source);
+    let body = sub.parse_all()?;
+    let align = match str_arg(args, 0) {
+        Some("top") => Align::Top,
+        Some("center") => Align::Center,
+        _ => Align::Bottom,
+    };
+    push(list, with_atom(AtomKind::Ord, NodeKind::Boxed { body, width: sub.env.hsize, align: Some(align), frame: false }))
+}
+
+pub fn hsize(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    if p.peek()? == Some(Lexeme::Char(Code::Other, '=')) {
+        p.next()?;
+    }
+    p.env.hsize = Some(p.dimen()?);
+    Ok(Flow::Continue)
+}
+
+pub fn par_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let align = match p.optional_text()?.as_deref().map(str::trim) {
+        None | Some("c") => Align::Center,
+        Some("t") => Align::Top,
+        Some("b") => Align::Bottom,
+        Some("m") => Align::Middle,
+        Some(other) => return Err(p.error(ErrorKind::BadAlignment(other.into()))),
+    };
+    let width = Some(p.dimen()?);
+    let text = p.text_arg()?;
+    let body = p.internal_math(&text, None)?;
+    push(list, Node::new(NodeKind::Boxed { body, width, align: Some(align), frame: false }))
+}
+
+pub fn break_align(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    if !p.env.in_table || !list.is_empty() {
+        return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
+    }
+    let kind = match p.text_arg()?.trim() {
+        "c" => 'c',
+        "r" => 'r',
+        "t" => 't',
+        other => return Err(p.error(ErrorKind::BadAlignment(other.into()))),
+    };
+    let text = p.text_arg()?;
+    let align = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            't' => Ok(Align::Top),
+            'b' => Ok(Align::Bottom),
+            'm' => Ok(Align::Middle),
+            'c' => Ok(Align::Center),
+            _ => Err(p.error(ErrorKind::BadAlignment(text.clone()))),
+        })
+        .collect::<Res<Vec<_>>>()?;
+    if kind == 'c' && align.len() > 1 {
+        return Err(p.error(ErrorKind::BadAlignment(text)));
+    }
+    push(list, Node::new(NodeKind::BreakAlign { kind, align }))
+}
+
+pub fn hbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let text = p.text_arg()?;
+    list.extend(p.internal_math(&text, font_arg(args, 1))?);
+    Ok(Flow::Continue)
+}
+
+pub fn fbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let text = p.text_arg()?;
+    let body = p.internal_math(&text, None)?;
+    push(list, Node::new(NodeKind::Boxed { body, width: None, align: None, frame: true }))
+}
+
+pub fn frame_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let width = p.optional_length()?;
+    let align = match p.optional_text()?.as_deref().map(str::trim) {
+        Some("l") => Align::Left,
+        Some("r") => Align::Right,
+        _ => Align::Center,
+    };
+    let text = p.text_arg()?;
+    let body = p.internal_math(&text, None)?;
+    push(list, with_atom(AtomKind::Ord, NodeKind::Boxed { body, width, align: width.map(|_| align), frame: true }))
+}
+
+pub fn make_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let width = p.optional_length()?;
+    let align = match p.optional_text()?.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("l") => Some(Align::Left),
+        Some("r") => Some(Align::Right),
+        _ => Some(Align::Center),
+    };
+    let text = p.text_arg()?;
+    let body = p.internal_math(&text, None)?;
+    push(list, Node::new(NodeKind::Boxed { body, width, align, frame: false }))
+}
+
+pub fn strut(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(
+        list,
+        Node::new(NodeKind::Rule {
+            width: Length::em(0.0),
+            height: Length { value: 8.6, unit: Unit::Pt },
+            depth: Length { value: 3.0, unit: Unit::Pt },
+            raise: None,
+            blank: true,
+        }),
+    )
+}
+
+pub fn phantom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let body = Box::new(p.parse_arg()?);
+    let vertical = num_arg(args, 0) == Some(1.0);
+    let horizontal = num_arg(args, 1) == Some(1.0);
+    push(list, with_atom(AtomKind::Ord, NodeKind::Phantom { body, keep_width: !vertical, keep_height: !horizontal }))
+}
+
+pub fn smash(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let (height, depth) = match p.optional_text()?.as_deref().map(str::trim) {
+        Some("b") => (false, true),
+        Some("t") => (true, false),
+        _ => (true, true),
+    };
+    let body = Box::new(p.parse_arg()?);
+    push(list, with_atom(AtomKind::Ord, NodeKind::Smash { body, height, depth }))
+}
+
+pub fn lap(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    let body = Box::new(p.parse_arg()?);
+    push(list, with_atom(AtomKind::Ord, NodeKind::Lap { body, left: name == "llap" }))
+}
+
+pub fn raise_lower(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    let mut dy = p.dimen()?;
+    if name == "lower" {
+        dy.value = -dy.value;
+    }
+    let body = Box::new(p.parse_arg()?);
+    push(list, Node::new(NodeKind::Shift { body, dx: None, dy: Some(dy) }))
+}
+
+pub fn move_left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    let mut dx = p.dimen()?;
+    if name == "moveleft" {
+        dx.value = -dx.value;
+    }
+    let body = Box::new(p.parse_arg()?);
+    push(list, Node::new(NodeKind::Shift { body, dx: Some(dx), dy: None }))
+}
+
+pub fn hskip(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let width = p.dimen()?;
+    push(list, Node::new(NodeKind::Space { width, no_break: bool_arg(args, 0) }))
+}
+
+pub fn nonscript(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(list, Node::new(NodeKind::Nonscript))
+}
+
+pub fn rule(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let (width, height, depth) = (p.dimen()?, p.dimen()?, p.dimen()?);
+    push(list, Node::new(NodeKind::Rule { width, height, depth, raise: None, blank: str_arg(args, 0) == Some("blank") }))
+}
+
+pub fn latex_rule(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let raise = p.optional_length()?;
+    let (width, height) = (p.dimen()?, p.dimen()?);
+    push(list, Node::new(NodeKind::Rule { width, height, depth: Length::em(0.0), raise, blank: false }))
+}
+
+pub fn make_big(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let class = match args.first() {
+        Some(Arg::Atom(class)) => *class,
+        _ => AtomKind::Ord,
+    };
+    let size = num_arg(args, 1).unwrap_or(1.0) * P_HEIGHT;
+    let content = p.delimiter(true)?;
+    push(list, with_atom(class, NodeKind::BigDelimiter { content, size }))
+}
+
+pub fn build_rel(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let source = p.reader.read_up_to("over")?;
+    let over = Some(Box::new(group(p.sub_parse(&source)?)));
+    let base = Box::new(p.parse_arg()?);
+    push(list, with_atom(AtomKind::Relation, NodeKind::UnderOver { base, under: None, over, scripts: false }))
+}
+
+pub fn not(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let mut node = p.parse_arg()?;
+    match &mut node.kind {
+        NodeKind::Operator { content, .. } | NodeKind::Identifier { content, .. } if NOT_REMAP.contains_key(content.as_ref()) => {
+            *content = Cow::Borrowed(NOT_REMAP[content.as_ref()]);
+        }
+        NodeKind::Operator { content, .. } if content.chars().count() == 1 => {
+            *content = Cow::Owned(format!("{content}\u{338}"));
+        }
+        _ => node = Node { atom: node.atom, kind: NodeKind::Not(Box::new(node)), raw_pos: 0 },
+    }
+    push(list, node)
+}
+
+pub fn dots(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let binary = |c: char| "+-=<>*:".contains(c) || ('\u{2190}'..='\u{22ff}').contains(&c);
+    let centered = match p.peek()? {
+        Some(Lexeme::Char(_, c)) => binary(c),
+        Some(Lexeme::Word(name)) => matches!(
+            SYMBOLS.get(name.as_str()).map(|node| &node.kind),
+            Some(NodeKind::Operator { content, large: false, .. }) if content.chars().next().is_some_and(binary)
+        ),
+        _ => false,
+    };
+    push(list, operator(if centered { "\u{22ef}" } else { "\u{2026}" }, false))
+}
+
+pub fn matrix(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    if p.next()? != Some(Lexeme::Char(Code::GBegin, '{')) {
+        return Err(p.error(ErrorKind::MissingArgument));
+    }
+    let non_empty = |i| str_arg(args, i).filter(|s| !s.is_empty()).map(Cow::Borrowed);
+    let mut table = Table { open: non_empty(0), close: non_empty(1), ..Table::default() };
+    if let Some(align) = str_arg(args, 2) {
+        table.columns = align
+            .split_whitespace()
+            .map(|a| Column {
+                align: match a {
+                    "left" => Align::Left,
+                    "right" => Align::Right,
+                    _ => Align::Center,
+                },
+                width: None,
+            })
+            .collect();
+    }
+    if let Some(spacing) = str_arg(args, 3) {
+        table.column_spacing = spacing.split_whitespace().map(|s| p.length(s)).collect::<Res<_>>()?;
+    }
+    if let Some(spacing) = str_arg(args, 4) {
+        table.row_spacing = p.length(spacing)?;
+    }
+    table.display = str_arg(args, 5) == Some("D");
+    table.cases = bool_arg(args, 6);
+    table.numbered = str_arg(args, 7).is_some();
+    table.tag_left = str_arg(args, 7) == Some("left");
+    let node = p.table(table, None)?;
+    push(list, node)
+}
+
+pub fn cr(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    if p.env.in_table { Ok(Flow::Stop(Stop::Row(None))) } else { Err(p.error(ErrorKind::Misplaced("\\cr".into()))) }
+}
+
+pub fn cr_latex(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let mut gap = None;
+    if !bool_arg(args, 0) {
+        if p.reader.at_char('*') {
+            p.reader.read_star();
+        }
+        if p.reader.at_char('[') {
+            gap = p.optional_length()?;
+        }
+    }
+    if p.env.in_table {
+        return Ok(Flow::Stop(Stop::Row(gap)));
+    }
+    push(list, Node::new(NodeKind::Break(LineBreak::Newline)))
+}
+
+pub fn hline(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+    if !p.env.in_table || !list.is_empty() {
+        return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
+    }
+    push(list, Node::new(NodeKind::HLine(if str_arg(args, 0) == Some("dashed") { Line::Dashed } else { Line::Solid })))
+}
+
+pub fn hfill(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    if !p.env.in_table {
+        return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
+    }
+    push(list, Node::new(NodeKind::HFill))
+}
+
+pub fn new_column_type(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let name = p.text_arg()?;
+    let count = p.optional_text()?.unwrap_or_else(|| "0".into());
+    let template = p.text_arg()?;
+    let mut chars = name.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return Err(p.error(ErrorKind::BadColumn(name)));
+    };
+    let count = count.trim().parse().map_err(|_| p.error(ErrorKind::IntegerArg))?;
+    p.column_types.insert(c, (count, template));
+    Ok(Flow::Continue)
+}
+
+pub fn begin_end(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+    let env = p.text_arg()?.trim().to_string();
+    if env.contains('\\') {
+        return Err(p.error(ErrorKind::InvalidEnvironment(env)));
+    }
+    if name == "end" {
+        return Ok(Flow::Stop(Stop::End(env)));
+    }
+    let handler = ENVIRONMENTS.get(env.as_str()).ok_or_else(|| p.error(ErrorKind::UnknownEnvironment(env.clone())))?;
+    let node = (handler.run)(p, &env, handler.args)?;
+    push(list, node)
+}
+
+pub fn equation(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
+    let numbered = bool_arg(args, 0);
+    let display = !matches!(args.get(1), Some(Arg::Bool(false)));
+    let body = p.parse_env(name)?;
+    Ok(Node::new(NodeKind::Equation { body, numbered, display }))
+}
+
+pub fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
+    let valign = match p.optional_text()?.as_deref().map(str::trim) {
+        Some("t") => Some(Align::Top),
+        Some("b") => Some(Align::Bottom),
+        Some("c" | "m") => Some(Align::Center),
+        None => None,
+        Some(other) => return Err(p.error(ErrorKind::BadAlignment(other.into()))),
+    };
+    let mut table = Table { valign, display: str_arg(args, 0) == Some("D"), ..Table::default() };
+    let mut spec: Vec<char> = p.text_arg()?.chars().collect();
+    let mut i = 0;
+    let mut expansions = 0;
+    let braced = |spec: &[char], i: &mut usize| -> Option<String> {
+        while spec.get(*i).is_some_and(|c| c.is_whitespace()) {
+            *i += 1;
+        }
+        if spec.get(*i) != Some(&'{') {
+            return None;
+        }
+        let start = *i + 1;
+        let mut depth = 0;
+        while let Some(&c) = spec.get(*i) {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 1 => {
+                    *i += 1;
+                    return Some(spec[start..*i - 1].iter().collect());
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+            *i += 1;
+        }
+        None
+    };
+    while i < spec.len() {
+        let c = spec[i];
+        i += 1;
+        let bad = |p: &Parser| p.error(ErrorKind::BadColumn(c.to_string()));
+        match c {
+            'l' | 'c' | 'r' => table.columns.push(Column {
+                align: match c {
+                    'l' => Align::Left,
+                    'r' => Align::Right,
+                    _ => Align::Center,
+                },
+                width: None,
+            }),
+            'p' | 'm' | 'b' | 'X' => {
+                let width = braced(&spec, &mut i).ok_or_else(|| bad(p))?;
+                let align = match c {
+                    'p' => Align::Top,
+                    'b' => Align::Bottom,
+                    _ => Align::Middle,
+                };
+                let width = if c == 'X' { None } else { Some(p.length(&width)?) };
+                table.columns.push(Column { align, width });
+            }
+            'w' | 'W' => {
+                let align = braced(&spec, &mut i).ok_or_else(|| bad(p))?;
+                let width = braced(&spec, &mut i).ok_or_else(|| bad(p))?;
+                let align = match align.trim() {
+                    "l" => Align::Left,
+                    "r" => Align::Right,
+                    _ => Align::Center,
+                };
+                table.columns.push(Column { align, width: Some(p.length(&width)?) });
+            }
+            '|' | ':' => {
+                let line = if c == '|' { Line::Solid } else { Line::Dashed };
+                match table.columns.len() {
+                    0 => table.frame[3] = line,
+                    n => {
+                        table.column_lines.resize(n, Line::None);
+                        table.column_lines[n - 1] = line;
+                    }
+                }
+            }
+            '@' | '!' | '>' | '<' => {
+                braced(&spec, &mut i).ok_or_else(|| bad(p))?;
+            }
+            '*' => {
+                let count: usize = braced(&spec, &mut i).and_then(|n| n.trim().parse().ok()).ok_or_else(|| bad(p))?;
+                let body: Vec<char> = braced(&spec, &mut i).ok_or_else(|| bad(p))?.chars().collect();
+                expansions += 1;
+                if expansions > 100 || count * body.len() > 1000 {
+                    return Err(bad(p));
+                }
+                spec.splice(i..i, body.repeat(count));
+            }
+            c if c.is_whitespace() => {}
+            c => {
+                let (count, template) = p.column_types.get(&c).cloned().ok_or_else(|| bad(p))?;
+                let mut body = template;
+                for n in 1..=count {
+                    let arg = braced(&spec, &mut i).ok_or_else(|| bad(p))?;
+                    body = body.replace(&format!("#{n}"), &arg);
+                }
+                expansions += 1;
+                if expansions > 100 {
+                    return Err(bad(p));
+                }
+                spec.splice(i..i, body.chars());
+            }
+        }
+    }
+    if table.column_lines.len() == table.columns.len() && !table.columns.is_empty() {
+        table.frame[1] = table.column_lines.pop().unwrap_or(Line::None);
+    }
+    p.table(table, Some(name))
+}
+
+pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
+    let columns = str_arg(args, 2)
+        .unwrap_or("rcl")
+        .chars()
+        .filter_map(|c| match c {
+            'l' => Some(Align::Left),
+            'c' => Some(Align::Center),
+            'r' => Some(Align::Right),
+            _ => None,
+        })
+        .map(|align| Column { align, width: None })
+        .collect();
+    let column_spacing = str_arg(args, 4)
+        .unwrap_or("1em")
+        .split_whitespace()
+        .map(|s| p.length(s))
+        .collect::<Res<_>>()?;
+    let table = Table {
+        columns,
+        column_spacing,
+        row_spacing: Length { value: 3.0, unit: Unit::Pt },
+        display: true,
+        numbered: bool_arg(args, 0),
+        ..Table::default()
+    };
+    p.table(table, Some(name))
+}
+
+pub fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Res<Node> {
+    let first = p.optional_length()?;
+    let shift = p.optional_length()?;
+    let last = p.optional_length()?;
+    let lcr = p.text_arg()?;
+    let mut align = lcr
+        .trim()
+        .chars()
+        .map(|c| match c {
+            'l' => Ok(Align::Left),
+            'c' => Ok(Align::Center),
+            'r' => Ok(Align::Right),
+            _ => Err(p.error(ErrorKind::BadAlignment(lcr.clone()))),
+        })
+        .collect::<Res<Vec<_>>>()?;
+    if align.len() > 3 {
+        return Err(p.error(ErrorKind::BadAlignment(lcr)));
+    }
+    if align.len() == 1 {
+        align.push(align[0]);
+    }
+    let body = p.parse_env(name)?;
+    Ok(Node::new(NodeKind::IndentAlign { body, first, shift: shift.or(first), last, align }))
+}
+
+pub fn handle_no_tag(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    push(list, Node::new(NodeKind::NoTag))
+}
+
+pub fn handle_label(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let label = p.text_arg()?;
+    if label.is_empty() {
+        return Ok(Flow::Continue);
+    }
+    push(list, Node::new(NodeKind::Label(label)))
+}
+
+pub fn handle_ref(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let label = p.text_arg()?;
+    push(list, Node::new(NodeKind::Ref { label, eq: bool_arg(args, 0) }))
+}
+
+pub fn macro_template(p: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+    let template = str_arg(args, 0).unwrap_or_default();
+    let count = num_arg(args, 1).unwrap_or(0.0) as usize;
+    p.reader.insert_macro(template, count, str_arg(args, 2), p.pos)?;
+    Ok(Flow::Continue)
+}
+
+pub fn math_choice(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let choices = [p.parse_arg()?, p.parse_arg()?, p.parse_arg()?, p.parse_arg()?];
+    push(list, Node::new(NodeKind::Choice(Box::new(choices))))
+}
+
+pub fn mml_token(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+    let tag = p.text_arg()?.trim().to_string();
+    let attr_text = p.optional_text()?.unwrap_or_default();
+    let text = p.text_arg()?;
+    if !["mi", "mn", "mo", "ms", "mtext", "mspace", "mglyph"].contains(&tag.as_str()) {
+        return Err(p.error(ErrorKind::NotMathMLToken(tag)));
+    }
+    let mut attrs = Vec::new();
+    let mut rest = attr_text.trim_start();
+    while !rest.is_empty() {
+        let name_len = rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len());
+        let invalid = || p.error(ErrorKind::InvalidMathMLAttr(rest.split(['=', ' ']).next().unwrap_or("").into()));
+        let after = rest[name_len..].trim_start();
+        if name_len == 0 || !after.starts_with('=') {
+            return Err(invalid());
+        }
+        let value_part = after[1..].trim_start();
+        let (value, tail) = match value_part.chars().next() {
+            Some(q @ ('"' | '\'')) => {
+                let end = value_part[1..].find(q).ok_or_else(invalid)? + 1;
+                (&value_part[1..end], &value_part[end + 1..])
+            }
+            _ => {
+                let end = value_part.find([' ', ',', '\n']).unwrap_or(value_part.len());
+                (&value_part[..end], &value_part[end..])
+            }
+        };
+        attrs.push((rest[..name_len].to_string(), value.to_string()));
+        rest = tail.trim_start().trim_start_matches(',').trim_start();
+    }
+    push(list, Node::new(NodeKind::Token { tag, attrs, text }))
+}
