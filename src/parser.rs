@@ -5,7 +5,6 @@ use crate::{ErrorKind, ParseError};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-pub type Res<T> = Result<T, ParseError>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Arg {
@@ -44,12 +43,12 @@ pub fn font_arg(args: &[Arg], i: usize) -> Option<FontStyle> {
 }
 
 pub struct Handler {
-    pub run: fn(&mut Parser, &mut Vec<Node>, &str, &'static [Arg]) -> Res<Flow>,
+    pub run: fn(&mut Parser, &mut Vec<Node>, &str, &'static [Arg]) -> Result<Flow, ParseError>,
     pub args: &'static [Arg],
 }
 
 pub struct EnvHandler {
-    pub run: fn(&mut Parser, &str, &'static [Arg]) -> Res<Node>,
+    pub run: fn(&mut Parser, &str, &'static [Arg]) -> Result<Node, ParseError>,
     pub args: &'static [Arg],
 }
 
@@ -177,7 +176,7 @@ impl Parser {
         })
     }
 
-    pub fn next(&mut self) -> Res<Option<Lexeme>> {
+    pub fn next(&mut self) -> Result<Option<Lexeme>, ParseError> {
         loop {
             match self.reader.next_expanded()? {
                 None => return Ok(None),
@@ -190,7 +189,7 @@ impl Parser {
         }
     }
 
-    pub fn peek(&mut self) -> Res<Option<Lexeme>> {
+    pub fn peek(&mut self) -> Result<Option<Lexeme>, ParseError> {
         let (mark, pos) = (self.reader.mark(), self.pos);
         let next = self.next();
         self.reader.reset(mark);
@@ -198,7 +197,7 @@ impl Parser {
         next
     }
 
-    pub fn parse_all(&mut self) -> Res<Vec<Node>> {
+    pub fn parse_all(&mut self) -> Result<Vec<Node>, ParseError> {
         let (nodes, stop) = self.parse_list(false)?;
         match stop {
             Stop::Eof => Ok(nodes),
@@ -206,13 +205,13 @@ impl Parser {
         }
     }
 
-    pub fn sub_parse(&mut self, src: &str) -> Res<Vec<Node>> {
+    pub fn sub_parse(&mut self, src: &str) -> Result<Vec<Node>, ParseError> {
         self.nested(src).parse_all()
     }
 
     /// Parses until something stops the list: end of input, `}`, `&`, `\\`, `\right`, `\end`,
     /// or `]` when `bracket` is set.
-    pub fn parse_list(&mut self, bracket: bool) -> Res<(Vec<Node>, Stop)> {
+    pub fn parse_list(&mut self, bracket: bool) -> Result<(Vec<Node>, Stop), ParseError> {
         let mut list = Vec::new();
         let mut infix: Option<(Infix, Vec<Node>)> = None;
         let stop = loop {
@@ -251,7 +250,7 @@ impl Parser {
         Ok((list, stop))
     }
 
-    fn dispatch(&mut self, list: &mut Vec<Node>, lexeme: Lexeme) -> Res<Flow> {
+    fn dispatch(&mut self, list: &mut Vec<Node>, lexeme: Lexeme) -> Result<Flow, ParseError> {
         let pos = self.pos;
         let start = list.len();
         let flow = match lexeme {
@@ -274,7 +273,7 @@ impl Parser {
         Ok(flow)
     }
 
-    fn command(&mut self, list: &mut Vec<Node>, name: &str) -> Res<Flow> {
+    fn command(&mut self, list: &mut Vec<Node>, name: &str) -> Result<Flow, ParseError> {
         if let Some(symbol) = SYMBOLS.get(name) {
             let mut node = symbol.clone();
             node.raw_pos = self.pos;
@@ -301,8 +300,8 @@ impl Parser {
 
     /// Builds the node for a plain char; with `merge`, letter runs (in multi-letter mode)
     /// and digit runs become one token.
-    fn char_node(&mut self, code: Code, c: char, merge: bool) -> Res<Node> {
-        let next_char = |p: &mut Self| -> Res<Option<char>> {
+    fn char_node(&mut self, code: Code, c: char, merge: bool) -> Result<Node, ParseError> {
+        let next_char = |p: &mut Self| -> Result<Option<char>, ParseError> {
             Ok(match p.reader.peek_expanded()? {
                 Some((Lexeme::Char(_, ch), _)) => Some(ch),
                 _ => None,
@@ -358,7 +357,7 @@ impl Parser {
     }
 
     /// Parses one argument: a brace group, a single char or a whole command.
-    pub fn parse_arg(&mut self) -> Res<Node> {
+    pub fn parse_arg(&mut self) -> Result<Node, ParseError> {
         let lexeme = self.next()?.ok_or_else(|| self.error(ErrorKind::MissingArgument))?;
         if let Lexeme::Char(code, c) = lexeme
             && !SPECIAL.contains_key(&c)
@@ -378,7 +377,7 @@ impl Parser {
         }
     }
 
-    pub fn parse_optional(&mut self) -> Res<Option<Node>> {
+    pub fn parse_optional(&mut self) -> Result<Option<Node>, ParseError> {
         if self.peek()? != Some(Lexeme::Char(Code::Other, '[')) {
             return Ok(None);
         }
@@ -394,7 +393,7 @@ impl Parser {
     }
 
     /// Parses an environment body up to `\end{name}`.
-    pub fn parse_env(&mut self, name: &str) -> Res<Vec<Node>> {
+    pub fn parse_env(&mut self, name: &str) -> Result<Vec<Node>, ParseError> {
         let saved = self.env.clone();
         self.env.in_table = false;
         let result = self.parse_list(false);
@@ -407,32 +406,32 @@ impl Parser {
         }
     }
 
-    pub fn text_arg(&mut self) -> Res<String> {
+    pub fn text_arg(&mut self) -> Result<String, ParseError> {
         Ok(toks_to_string(&self.reader.read_group()?))
     }
 
-    pub fn optional_text(&mut self) -> Res<Option<String>> {
+    pub fn optional_text(&mut self) -> Result<Option<String>, ParseError> {
         Ok(self.reader.read_optional()?.map(|toks| toks_to_string(&toks)))
     }
 
-    pub fn length(&self, s: &str) -> Res<Length> {
+    pub fn length(&self, s: &str) -> Result<Length, ParseError> {
         Length::parse(s).ok_or_else(|| self.error(ErrorKind::BadDimension(s.into())))
     }
 
-    pub fn optional_length(&mut self) -> Res<Option<Length>> {
+    pub fn optional_length(&mut self) -> Result<Option<Length>, ParseError> {
         match self.optional_text()? {
             Some(s) if !s.trim().is_empty() => self.length(&s).map(Some),
             _ => Ok(None),
         }
     }
 
-    pub fn dimen(&mut self) -> Res<Length> {
+    pub fn dimen(&mut self) -> Result<Length, ParseError> {
         let s = self.reader.read_dimen()?;
         self.length(&s)
     }
 
     /// Reads a delimiter for `\left`, `\big` and similar; `.` gives `None`.
-    pub fn delimiter(&mut self, braces: bool) -> Res<Option<Cow<'static, str>>> {
+    pub fn delimiter(&mut self, braces: bool) -> Result<Option<Cow<'static, str>>, ParseError> {
         let missing = |p: &Self| p.error(ErrorKind::MissingDelimiter);
         let mut lexeme = self.next()?.ok_or_else(|| missing(self))?;
         let braced = braces && lexeme == Lexeme::Char(Code::GBegin, '{');
@@ -453,7 +452,7 @@ impl Parser {
     }
 
     /// Text-mode content of `\text`, `\hbox` and similar, with `$...$` and `\(...\)` parsed as math.
-    pub fn internal_math(&mut self, text: &str, font: Option<FontStyle>) -> Res<Vec<Node>> {
+    pub fn internal_math(&mut self, text: &str, font: Option<FontStyle>) -> Result<Vec<Node>, ParseError> {
         let font = font.unwrap_or(FontStyle::Normal);
         let mut nodes = Vec::new();
         let mut buf = String::new();
@@ -497,7 +496,7 @@ impl Parser {
     }
 
     /// Parses `&`/`\\` separated rows up to `\end{env}`, or up to `}` when `env` is `None`.
-    pub fn table(&mut self, mut table: Table, env: Option<&str>) -> Res<Node> {
+    pub fn table(&mut self, mut table: Table, env: Option<&str>) -> Result<Node, ParseError> {
         let saved = self.env.clone();
         self.env.in_table = true;
         let mut row: Vec<Node> = Vec::new();

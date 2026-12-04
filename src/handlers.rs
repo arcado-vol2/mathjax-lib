@@ -1,16 +1,17 @@
 //! One function per MathJax `BaseMethods` handler, referenced from the generated tables.
 
 use crate::ErrorKind;
+use crate::ParseError;
 use crate::base_map::*;
 use crate::node::*;
 use crate::parser::*;
 use crate::token::*;
 use std::borrow::Cow;
 
-type Flowing = Res<Flow>;
+type Flowing = Result<Flow, ParseError>;
 
 /// `cmex10` height plus depth over .85, as in MathJax.
-const P_HEIGHT: f32 = 1.2 / 0.85;
+
 const PRIMES: [&str; 4] = ["\u{2032}", "\u{2033}", "\u{2034}", "\u{2057}"];
 
 fn push(list: &mut Vec<Node>, node: Node) -> Flowing {
@@ -461,7 +462,7 @@ pub fn break_align(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) 
             'c' => Ok(Align::Center),
             _ => Err(p.error(ErrorKind::BadAlignment(text.clone()))),
         })
-        .collect::<Res<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, ParseError>>()?;
     if kind == 'c' && align.len() > 1 {
         return Err(p.error(ErrorKind::BadAlignment(text)));
     }
@@ -597,13 +598,12 @@ pub fn build_rel(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Fl
 pub fn not(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let mut node = p.parse_arg()?;
     match &mut node.kind {
-        NodeKind::Operator { content, .. } | NodeKind::Identifier { content, .. } if NOT_REMAP.contains_key(content.as_ref()) => {
-            *content = Cow::Borrowed(NOT_REMAP[content.as_ref()]);
-        }
-        NodeKind::Operator { content, .. } if content.chars().count() == 1 => {
-            *content = Cow::Owned(format!("{content}\u{338}"));
-        }
-        _ => node = Node { atom: node.atom, kind: NodeKind::Not(Box::new(node)), raw_pos: 0 },
+        NodeKind::Operator { content, .. } | NodeKind::Identifier { content, .. } if NOT_REMAP.contains_key(content.as_ref()) => 
+            *content = Cow::Borrowed(NOT_REMAP[content.as_ref()]),
+        NodeKind::Operator { content, .. } | NodeKind::Identifier { content, .. } if content.chars().count() == 1 =>
+            *content = Cow::Owned(format!("{content}\u{338}")),
+        _ => 
+            node = Node { atom: node.atom, kind: NodeKind::Not(Box::new(node)), raw_pos: 0 },
     }
     push(list, node)
 }
@@ -641,7 +641,7 @@ pub fn matrix(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Fl
             .collect();
     }
     if let Some(spacing) = str_arg(args, 3) {
-        table.column_spacing = spacing.split_whitespace().map(|s| p.length(s)).collect::<Res<_>>()?;
+        table.column_spacing = spacing.split_whitespace().map(|s| p.length(s)).collect::<Result<_, ParseError>>()?;
     }
     if let Some(spacing) = str_arg(args, 4) {
         table.row_spacing = p.length(spacing)?;
@@ -714,14 +714,14 @@ pub fn begin_end(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) ->
     push(list, node)
 }
 
-pub fn equation(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
+pub fn equation(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
     let numbered = bool_arg(args, 0);
     let display = !matches!(args.get(1), Some(Arg::Bool(false)));
     let body = p.parse_env(name)?;
     Ok(Node::new(NodeKind::Equation { body, numbered, display }))
 }
 
-pub fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
+pub fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
     let valign = match p.optional_text()?.as_deref().map(str::trim) {
         Some("t") => Some(Align::Top),
         Some("b") => Some(Align::Bottom),
@@ -833,7 +833,7 @@ pub fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
     p.table(table, Some(name))
 }
 
-pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
+pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
     let columns = str_arg(args, 2)
         .unwrap_or("rcl")
         .chars()
@@ -849,7 +849,7 @@ pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
         .unwrap_or("1em")
         .split_whitespace()
         .map(|s| p.length(s))
-        .collect::<Res<_>>()?;
+        .collect::<Result<_, ParseError>>()?;
     let table = Table {
         columns,
         column_spacing,
@@ -861,7 +861,7 @@ pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Res<Node> {
     p.table(table, Some(name))
 }
 
-pub fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Res<Node> {
+pub fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Result<Node, ParseError> {
     let first = p.optional_length()?;
     let shift = p.optional_length()?;
     let last = p.optional_length()?;
@@ -875,7 +875,7 @@ pub fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Res<Node> {
             'r' => Ok(Align::Right),
             _ => Err(p.error(ErrorKind::BadAlignment(lcr.clone()))),
         })
-        .collect::<Res<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, ParseError>>()?;
     if align.len() > 3 {
         return Err(p.error(ErrorKind::BadAlignment(lcr)));
     }

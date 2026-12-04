@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+pub(crate) const P_HEIGHT: f32 = 1.2 / 0.85;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AtomKind {
     Ord,
@@ -45,6 +47,22 @@ pub enum Unit {
     In,
     Cm,
     Mm,
+}
+
+impl Unit {
+    pub fn to_str(&self) -> &str {
+        match self {
+            Self::Em => "em",
+            Self::Ex => "ex",
+            Self::Pt => "pt",
+            Self::Pc => "pc",
+            Self::Mu => "mu",
+            Self::Px => "px",
+            Self::In => "in",
+            Self::Cm => "cm",
+            Self::Mm => "mm"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

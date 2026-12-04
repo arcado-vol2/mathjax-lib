@@ -1018,10 +1018,4 @@ mod test {
         assert_eq!(read_all("\\def\\x#1.{a}\\x a"), Err(TokenizationError::delimiter_not_found(12)));
     }
 
-    #[test]
-    fn main() {
-        let out = read_all("\\text{abc}");
-        println!("{out:?}");
-    }
-
 }

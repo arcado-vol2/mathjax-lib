@@ -4,6 +4,7 @@ mod handlers;
 mod node;
 mod parser;
 mod token;
+mod render;
 
 use core::fmt;
 
@@ -399,5 +400,27 @@ mod test {
                 let _ = parse(&inp);
             }
         }
+    }
+
+    use crate::render::{Render, mathml::MathML};
+    use std::fs;
+
+    #[test]
+    fn main() {
+        //let a = parse("\\int_{0}^{\\infty} e^{-x^2} \\, dx = \\frac{\\sqrt{\\pi}}{2}").unwrap();
+        //let a = parse("\\sum_{i=1}^{n} \\frac{n(n+1)}{2}").unwrap();
+        let a = parse(r"\underbrace{x}").unwrap();
+        for n in &a {
+            println!("node -- {:?}", n);
+        }
+        let b = MathML::new();
+        let c = b.render(&a);
+        if let Ok(s) = c {
+            let text = format!("<html><body>{}</body></html>", s.data);
+            let b = fs::write("_sandbox/main.html", text);
+            println!("{b:?}");
+        }
+
+        
     }
 }
