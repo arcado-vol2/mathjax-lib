@@ -100,6 +100,73 @@ impl Render for MathML {
                 let ft_arg = font_to_ml(font);
                 write!(out, "<mn{ft_arg}>{content}</mn>")?;
             },
+            NodeKind::Text { content, font } => {
+                match font {
+                    FontStyle::Normal => {
+                        write!(out, "<mtext>{content}</mtext>")?;
+                    },
+                    FontStyle::Bold => {
+                        write!(out, "<mtext mathvariant=\"bold\">{content}</mtext>")?;
+                    },
+                    FontStyle::Italic => {
+                        write!(out, "<mtext mathvariant=\"italic\">{content}</mtext>")?;
+                    },
+                    FontStyle::BoldItalic => {
+                        write!(out, "<mi mathvariant=\"bold-italic\">{content}</mi>")?;
+                    },
+                    FontStyle::DoubleStruck => {
+                        write!(out, "<mi mathvariant=\"double-struck\">{content}</mi>")?;
+                    },
+                    FontStyle::Fraktur => {
+                        write!(out, "<mi mathvariant=\"fraktur\">{content}</mi>")?;
+                    },
+                    FontStyle::BoldFraktur => {
+                        write!(out, "<mi mathvariant=\"bold-fraktur\">{content}</mi>")?;
+                    },
+                    FontStyle::Script => {
+                        write!(out, "<mi mathvariant=\"script\">{content}</mi>")?;
+                    },
+                    FontStyle::BoldScript => {
+                        write!(out, "<mi mathvariant=\"bold-script\">{content}</mi>")?;
+                    },
+                    FontStyle::SansSerif => {
+                        write!(out, "<mi mathvariant=\"sans-serif\">{content}</mi>")?;
+                    },
+                    FontStyle::BoldSansSerif => {
+                        write!(out, "<mi mathvariant=\"bold-sans-serif\">{content}</mi>")?;
+                    },
+                    FontStyle::SansSerifItalic => {
+                        write!(out, "<mi mathvariant=\"sans-serif\">{content}</mi>")?;
+                    },
+                    FontStyle::SansSerifBoldItalic => {
+                        write!(out, "<mi mathvariant=\"bold-sans-serif\">{content}</mi>")?;
+                    },
+                    FontStyle::Monospace => {
+                        write!(out, "<mi mathvariant=\"monospace\">{content}</mi>")?;
+                    },
+                    FontStyle::Calligraphic => {
+                        write!(out, "<mi mathvariant=\"script\">{content}</mi>")?;
+                    },
+                    FontStyle::BoldCalligraphic => {
+                        write!(out, "<mi mathvariant=\"bold-script\">{content}</mi>")?;
+                    },
+                    FontStyle::OldStyle => {
+                        write!(out, "<mn mathvariant=\"normal\">{content}</mn>")?;
+                    },
+                    FontStyle::MathItalic => {
+                        out.write_str("<mrow>")?;
+                        let mut first = true;
+                        for ch in content.chars() {
+                            if !first {
+                                out.push_str("<mo>&#x2062;</mo>");
+                            }
+                            first = false;
+                            write!(out, "<mi>{}</mi>", ch)?;
+                        }
+                        out.write_str("</mrow>")?;
+                    }
+                }
+            }
             NodeKind::Operator { 
                 content, 
                 font, 
@@ -116,11 +183,11 @@ impl Render for MathML {
                 write!(out, "<mo{ft_arg}{sy_arg}{le_arg}{ms_arg}>{content}</mo>")?;
             },
             NodeKind::Op { body, limits, movable_limits } => {
-                println!("------OP------");
-                println!("\t\tbody: {body:?}");
-                println!("\t\tlimits: {limits:?}");
-                println!("\t\tm_limits: {movable_limits:?}"); 
-                println!("------OP------");
+                out.write_str("<mrow>")?;
+                for n in body {
+                    Self::write(&self, n, out, style)?;
+                }
+                out.write_str("</mrow>")?;
             }
             NodeKind::Space { width, no_break } => {
                 let line_break = if *no_break {" linebreak=\"nobreak\""} else {""};
@@ -214,28 +281,53 @@ impl Render for MathML {
                 base, 
                 under, 
                 over, 
-                scripts: _
+                scripts
             } => {
-                match (under, over) {
-                    (None, None) => unreachable!("UnderOver can't be both without under and over"),
-                    (Some(under), None) => {
-                        out.write_str("<munder>")?;
-                        Self::write(&self, base, out, style)?;
-                        Self::write(&self, under, out, style)?;
-                        out.write_str("</munder>")?;
-                    },
-                    (None, Some(over)) => {
-                        out.write_str("<mover>")?;
-                        Self::write(&self, base, out, style)?;
-                        Self::write(&self, over, out, style)?;
-                        out.write_str("</mover>")?;
-                    },
-                    (Some(under), Some(over)) => {
-                        out.write_str("<munderover>")?;
-                        Self::write(&self, base, out, style)?;
-                        Self::write(&self, under, out, style)?;
-                        Self::write(&self, over, out, style)?;
-                        out.write_str("</munderover>")?;
+                if *scripts && matches!(**base, Node { kind: NodeKind::Op {movable_limits: true, ..}, .. }) && style != MathStyle::Display {
+                    match (under, over) {
+                        (None, None) => unreachable!("UnderOver can't be both without under and over"),
+                        (Some(under), None) => {
+                            out.write_str("<msub>")?;
+                            Self::write(&self, base, out, style)?;
+                            Self::write(&self, under, out, style)?;
+                            out.write_str("</msub>")?;
+                        },
+                        (None, Some(over)) => {
+                            out.write_str("<msup>")?;
+                            Self::write(&self, base, out, style)?;
+                            Self::write(&self, over, out, style)?;
+                            out.write_str("</msup>")?;
+                        },
+                        (Some(under), Some(over)) => {
+                            out.write_str("<msubsup>")?;
+                            Self::write(&self, base, out, style)?;
+                            Self::write(&self, under, out, style)?;
+                            Self::write(&self, over, out, style)?;
+                            out.write_str("</msubsup>")?;
+                        }
+                    }
+                } else {
+                    match (under, over) {
+                        (None, None) => unreachable!("UnderOver can't be both without under and over"),
+                        (Some(under), None) => {
+                            out.write_str("<munder>")?;
+                            Self::write(&self, base, out, style)?;
+                            Self::write(&self, under, out, style)?;
+                            out.write_str("</munder>")?;
+                        },
+                        (None, Some(over)) => {
+                            out.write_str("<mover>")?;
+                            Self::write(&self, base, out, style)?;
+                            Self::write(&self, over, out, style)?;
+                            out.write_str("</mover>")?;
+                        },
+                        (Some(under), Some(over)) => {
+                            out.write_str("<munderover>")?;
+                            Self::write(&self, base, out, style)?;
+                            Self::write(&self, under, out, style)?;
+                            Self::write(&self, over, out, style)?;
+                            out.write_str("</munderover>")?;
+                        }
                     }
                 }
             },
@@ -359,6 +451,31 @@ impl Render for MathML {
                     out.write_str("</mrow>")?;
                 }
             },
+            NodeKind::Rule { 
+                width, height, 
+                depth, raise,
+                blank 
+            } => {
+                let bg_arg = if *blank {""} else {" mathbackground=\"black\""};
+                let d_arg = if depth.value == 0f32 {String::new()} else {
+                    format!(" depth=\"{}\"", length_to_ml(depth))
+                };
+                if let Some(raise) = raise {
+                    write!(out, "<mpadded voffset=\"{0}\" height=\"+{0}\">", length_to_ml(raise))?;
+                }
+                write!(out, "<mspace width=\"{0}\" height=\"{1}\"{d_arg}{bg_arg}></mspace>", length_to_ml(width), length_to_ml(height))?;
+                if raise.is_some() {
+                    out.write_str("</mpadded>")?;
+                }
+            },
+            NodeKind::Boxed { body, width, align, frame } => {
+                //todo!
+                out.write_str("<menclose notation=\"box\">")?;
+                for n in body {
+                    Self::write(&self, n, out, style)?;
+                }
+                out.write_str("</menclose>")?;
+            }
             _ => unimplemented!("Wait for it")
         }
         Ok(())

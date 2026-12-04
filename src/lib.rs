@@ -409,7 +409,7 @@ mod test {
     fn main() {
         //let a = parse("\\int_{0}^{\\infty} e^{-x^2} \\, dx = \\frac{\\sqrt{\\pi}}{2}").unwrap();
         //let a = parse("\\sum_{i=1}^{n} \\frac{n(n+1)}{2}").unwrap();
-        let a = parse(r"\underbrace{x}").unwrap();
+        let a = parse(r"\fbox{abc}").unwrap();
         for n in &a {
             println!("node -- {:?}", n);
         }
