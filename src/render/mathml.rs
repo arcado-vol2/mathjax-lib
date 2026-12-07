@@ -6,7 +6,8 @@ use std::slice::from_ref;
 
 use super::font::{Construction, Glyph, MathConstant as K, MathFont, STIX_TWO_MATH};
 use super::opdict::{INFIX, OpDef, POSTFIX, PREFIX, RANGES};
-use super::{BoxSize, Ctx, Render, RenderError, Rendered};
+use super::{Render, RenderError, Rendered};
+use crate::Formula;
 use crate::node::{Align, AtomKind, FontStyle, Length, Line, LineBreak, MathStyle, Node, NodeKind, P_HEIGHT, Table, Unit};
 
 const ROW_ITALIC_CORRECTION: bool = true;
@@ -35,6 +36,23 @@ const HOLES: [(u32, char); 24] = [
 ];
 const GREEK_EXTRA: [(char, u32); 9] =
     [('ϴ', 17), ('∇', 25), ('∂', 51), ('ϵ', 52), ('ϑ', 53), ('ϰ', 54), ('ϕ', 55), ('ϱ', 56), ('ϖ', 57)];
+
+/// Box of a laid out node in em of the formula's font size.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct BoxSize {
+    width: f32,
+    height: f32,
+    depth: f32,
+    italic: f32,
+}
+
+/// Layout state inherited by children: TeX style, font size relative to the formula and cramped style.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ctx {
+    style: MathStyle,
+    size: f32,
+    cramped: bool,
+}
 
 enum Stretch {
     No,
@@ -84,8 +102,7 @@ fn em(v: f32) -> String {
 }
 
 fn len(l: &Length, ctx: Ctx) -> f32 {
-    l.value
-        * match l.unit {
+    l.value * match l.unit {
             Unit::Em => 1.0,
             Unit::Ex => 0.431,
             Unit::Pt => 0.1,
@@ -426,6 +443,429 @@ fn split_lines(nodes: &[Node]) -> Vec<&[Node]> {
 }
 
 impl MathML<'_> {
+    fn write(&self, node: &Node, out: &mut String, ctx: Ctx) -> Result<BoxSize, RenderError> {
+        let s = ctx.size;
+        Ok(match &node.kind {
+            NodeKind::Row(row) => {
+                out.push_str("<mrow>");
+                let b = self.write_list(row, out, ctx, None, None)?;
+                out.push_str("</mrow>");
+                b
+            }
+            NodeKind::Identifier { content, font } => {
+                let text = to_math_alnum(content, *font);
+                let normal = if text.chars().count() == 1 && (*font == FontStyle::Normal || text == *content) { " mathvariant=\"normal\"" } else { "" };
+                write!(out, "<mi{normal}>{}</mi>", escape_to_ml(&text))?;
+                self.text_box(&text, ctx)
+            }
+            NodeKind::Number { content, font } => {
+                let text = to_math_alnum(content, *font);
+                write!(out, "<mn>{}</mn>", escape_to_ml(&text))?;
+                self.text_box(&text, ctx)
+            }
+            NodeKind::Text { content, font } => {
+                let text = to_math_alnum(content, *font).replace(' ', "\u{a0}");
+                let tag = if *font == FontStyle::MathItalic { "mi" } else { "mtext" };
+                write!(out, "<{tag}>{}</{tag}>", escape_to_ml(&text))?;
+                self.text_box(&text, ctx)
+            }
+            NodeKind::Operator { content, font, stretchy, large, limits: _, movable_limits } => {
+                let text = to_math_alnum(content, *font);
+                let large = *large || op_def(&text).is_some_and(|d| d.largeop);
+                out.push_str(&mo_to_ml(&text, *stretchy, symmetric_of(&text), large, *movable_limits, ""));
+                if large && ctx.style == MathStyle::Display { self.large_op(&text, ctx) } else { self.text_box(&text, ctx) }
+            }
+            NodeKind::Op { body, .. } => {
+                out.push_str("<mrow>");
+                let b = self.write_list(body, out, ctx, None, None)?;
+                out.push_str("</mrow>");
+                b
+            }
+            NodeKind::Space { width, .. } => {
+                let w = len(width, ctx);
+                if w < 0.0 {
+                    write!(out, "<mspace width=\"0\" style=\"margin-left:{}\"></mspace>", em(w))?;
+                } else {
+                    write!(out, "<mspace width=\"{}\"></mspace>", em(w))?;
+                }
+                space_box(w * s)
+            }
+            NodeKind::Frac { numerator, denominator, thickness, open, close } => {
+                let display = ctx.style == MathStyle::Display;
+                let delim = if display { 1.45 } else { 0.85 } * P_HEIGHT;
+                out.push_str("<mrow>");
+                match open {
+                    Some(o) => out.push_str(&sized_mo_to_ml(o, delim)),
+                    None => write!(out, "<mspace width=\"{}\"></mspace>", em(NULL_DELIMITER))?,
+                }
+                match thickness {
+                    Some(t) => write!(out, "<mfrac linethickness=\"{}\" style=\"padding-inline:0\">", em(len(t, ctx).max(0.0)))?,
+                    None => out.push_str("<mfrac style=\"padding-inline:0\">"),
+                }
+                let inc = if display { 0 } else { 1 };
+                let num = self.sub(numerator, out, ctx, inc, false)?;
+                let den = self.sub(denominator, out, ctx, inc, true)?;
+                out.push_str("</mfrac>");
+                match close {
+                    Some(c) => out.push_str(&sized_mo_to_ml(c, delim)),
+                    None => write!(out, "<mspace width=\"{}\"></mspace>", em(NULL_DELIMITER))?,
+                }
+                out.push_str("</mrow>");
+                let k = |c| self.k(c, ctx);
+                let t = thickness.map_or(k(K::FractionRuleThickness), |t| len(&t, ctx).max(0.0) * s);
+                let a = k(K::AxisHeight);
+                let (u, v) = if t > 0.0 {
+                    let (up, gn, down, gd) = if display {
+                        (K::FractionNumeratorDisplayStyleShiftUp, K::FractionNumDisplayStyleGapMin, K::FractionDenominatorDisplayStyleShiftDown, K::FractionDenomDisplayStyleGapMin)
+                    } else {
+                        (K::FractionNumeratorShiftUp, K::FractionNumeratorGapMin, K::FractionDenominatorShiftDown, K::FractionDenominatorGapMin)
+                    };
+                    (k(up).max(a + t / 2.0 + k(gn) + num.depth), k(down).max(t / 2.0 + k(gd) + den.height - a))
+                } else {
+                    let (up, down, gap) = if display {
+                        (K::StackTopDisplayStyleShiftUp, K::StackBottomDisplayStyleShiftDown, K::StackDisplayStyleGapMin)
+                    } else {
+                        (K::StackTopShiftUp, K::StackBottomShiftDown, K::StackGapMin)
+                    };
+                    let (mut u, mut v) = (k(up), k(down));
+                    let delta = k(gap) - ((v - den.height) + (u - num.depth));
+                    if delta > 0.0 {
+                        u += delta / 2.0;
+                        v += delta - delta / 2.0;
+                    }
+                    (u, v)
+                };
+                let bar = t > 0.0;
+                let frac = BoxSize {
+                    width: num.width.max(den.width),
+                    height: (u + num.height).max(den.height - v).max(if bar { a + t / 2.0 } else { f32::MIN }),
+                    depth: (num.depth - u).max(v + den.depth).max(if bar { t / 2.0 - a } else { f32::MIN }).max(0.0),
+                    italic: 0.0,
+                };
+                let side = |d: &Option<Cow<'static, str>>| match d.as_deref() {
+                    Some(d) => self.stretch_char(d, true).map_or_else(|| self.text_box(d, ctx), |c| self.stretch_v(c, frac.height, frac.depth, true, Some(delim * s), Some(delim * s), ctx)),
+                    None => space_box(NULL_DELIMITER * s),
+                };
+                combine(&[(side(open), open.is_some()), (frac, false), (side(close), close.is_some())])
+            }
+            NodeKind::Root { radicand, index, up, left } => {
+                let inner = Ctx { cramped: true, ..ctx };
+                let base = match index {
+                    Some(_) => {
+                        out.push_str("<mroot>");
+                        self.write(radicand, out, inner)?
+                    }
+                    None => {
+                        out.push_str("<msqrt>");
+                        self.write_list(from_ref(&**radicand), out, inner, None, None)?
+                    }
+                };
+                let idx = match index {
+                    Some(index) => {
+                        let ictx = self.child_ctx(inner, 2, true).0;
+                        let mut tmp = String::new();
+                        let ib = self.sub(index, &mut tmp, inner, 2, true)?;
+                        if up.is_none() && left.is_none() {
+                            out.push_str(&tmp);
+                            Some(ib)
+                        } else {
+                            let dy = up.map_or(0.0, |u| len(&u, ictx));
+                            let dx = left.map_or(0.0, |l| len(&l, ictx));
+                            let b = BoxSize { width: (ib.width + dx * ictx.size).max(0.0), height: (ib.height + dy * ictx.size).max(0.0), depth: (ib.depth - dy * ictx.size).max(0.0), italic: 0.0 };
+                            write!(
+                                out,
+                                "<mpadded width=\"{}\" height=\"{}\" depth=\"{}\" voffset=\"{}\">{tmp}</mpadded>",
+                                em(b.width / ictx.size),
+                                em(b.height / ictx.size),
+                                em(b.depth / ictx.size),
+                                em(dy)
+                            )?;
+                            Some(b)
+                        }
+                    }
+                    None => None,
+                };
+                out.push_str(if index.is_some() { "</mroot>" } else { "</msqrt>" });
+                let k = |c| self.k(c, ctx);
+                let gap = k(if ctx.style == MathStyle::Display { K::RadicalDisplayStyleVerticalGap } else { K::RadicalVerticalGap });
+                let (t, extra) = (k(K::RadicalRuleThickness), k(K::RadicalExtraAscender));
+                let g = glyph_box(self.shape('\u{221A}', (t + gap + base.height + base.depth) / s, true).unwrap_or_default(), s);
+                let height = base.height.max(base.height + gap + t + extra);
+                let sq = BoxSize { width: g.width + base.width, height, depth: base.depth.max(g.height + g.depth + extra - height), italic: 0.0 };
+                match idx {
+                    None => sq,
+                    Some(i) => {
+                        let (before, after) = (k(K::RadicalKernBeforeDegree).max(0.0), k(K::RadicalKernAfterDegree).max(-i.width));
+                        let raise = self.font.constant(K::RadicalDegreeBottomRaisePercent) * (sq.height + sq.depth);
+                        BoxSize {
+                            width: before + i.width + after + sq.width,
+                            height: (raise - sq.depth + i.height).max(sq.height),
+                            depth: (sq.depth - raise + i.depth).max(sq.depth),
+                            italic: 0.0,
+                        }
+                    }
+                }
+            }
+            NodeKind::Script { base, sub, sup } => self.write_scripts(base, sub.as_deref(), sup.as_deref(), out, ctx)?,
+            NodeKind::UnderOver { base, under, over, .. } => {
+                if ctx.style != MathStyle::Display && is_movable(base) {
+                    self.write_scripts(base, under.as_deref(), over.as_deref(), out, ctx)?
+                } else {
+                    self.write_limits(base, under.as_deref(), over.as_deref(), false, out, ctx)?
+                }
+            }
+            NodeKind::Accent { base, accent, stretchy } => {
+                let mark = Node::new(NodeKind::Operator { content: accent.clone(), font: FontStyle::Normal, stretchy: *stretchy, large: false, limits: false, movable_limits: false });
+                self.write_limits(base, None, Some(&mark), true, out, ctx)?
+            }
+            NodeKind::Fenced { open, close, body } => {
+                out.push_str("<mrow>");
+                let b = self.write_list(body, out, ctx, open.as_deref(), close.as_deref())?;
+                out.push_str("</mrow>");
+                b
+            }
+            NodeKind::BigDelimiter { content, size } => {
+                let text = content.as_deref().unwrap_or("");
+                out.push_str(&sized_mo_to_ml(text, *size));
+                self.text_box(text, ctx)
+            }
+            NodeKind::Not(content) => {
+                out.push_str("<mrow><mpadded width=\"0\"><mtext>\u{29F8}</mtext></mpadded>");
+                let slash = BoxSize { width: 0.0, ..self.text_box("\u{29F8}", ctx) };
+                let b = self.write(content, out, ctx)?;
+                out.push_str("</mrow>");
+                combine(&[(slash, false), (b, core_op(content).is_some())])
+            }
+            NodeKind::Style { style, body } => {
+                let (display, level) = match style {
+                    MathStyle::Display => (true, 0),
+                    MathStyle::Text => (false, 0),
+                    MathStyle::Script => (false, 1),
+                    MathStyle::ScriptScript => (false, 2),
+                };
+                write!(out, "<mstyle displaystyle=\"{display}\" scriptlevel=\"{level}\">")?;
+                let b = self.write_list(body, out, self.restyle(ctx, *style), None, None)?;
+                out.push_str("</mstyle>");
+                b
+            }
+            NodeKind::Size { scale, body } => {
+                write!(out, "<mstyle mathsize=\"{}\">", em(*scale))?;
+                let b = self.write_list(body, out, Ctx { size: s * scale, ..ctx }, None, None)?;
+                out.push_str("</mstyle>");
+                b
+            }
+            NodeKind::Choice(body) => {
+                let i = match ctx.style {
+                    MathStyle::Display => 0,
+                    MathStyle::Text => 1,
+                    MathStyle::Script => 2,
+                    MathStyle::ScriptScript => 3,
+                };
+                self.write(&body[i], out, ctx)?
+            }
+            NodeKind::Phantom { body, keep_width, keep_height } => {
+                let attrs = match (keep_width, keep_height) {
+                    (true, false) => " height=\"0\" depth=\"0\"",
+                    (false, true) => " width=\"0\"",
+                    _ => "",
+                };
+                if !attrs.is_empty() {
+                    write!(out, "<mpadded{attrs}>")?;
+                }
+                out.push_str("<mphantom>");
+                let b = self.write_list(from_ref(&**body), out, ctx, None, None)?;
+                out.push_str("</mphantom>");
+                if !attrs.is_empty() {
+                    out.push_str("</mpadded>");
+                }
+                match (keep_width, keep_height) {
+                    (true, false) => BoxSize { height: 0.0, depth: 0.0, ..b },
+                    (false, true) => BoxSize { width: 0.0, italic: 0.0, ..b },
+                    _ => b,
+                }
+            }
+            NodeKind::Smash { body, height, depth } => {
+                let (h0, d0) = match (height, depth) {
+                    (true, false) => (true, false),
+                    (false, true) => (false, true),
+                    _ => (true, true),
+                };
+                write!(out, "<mpadded{}{}>", if h0 { " height=\"0\"" } else { "" }, if d0 { " depth=\"0\"" } else { "" })?;
+                let b = self.write_list(from_ref(&**body), out, ctx, None, None)?;
+                out.push_str("</mpadded>");
+                BoxSize { height: if h0 { 0.0 } else { b.height }, depth: if d0 { 0.0 } else { b.depth }, ..b }
+            }
+            NodeKind::Lap { body, left } => {
+                let mut tmp = String::new();
+                let b = self.write_list(from_ref(&**body), &mut tmp, ctx, None, None)?;
+                if *left {
+                    write!(out, "<mpadded width=\"0\"><mrow style=\"margin-left:{}\">{tmp}</mrow></mpadded>", em(-b.width / s))?;
+                } else {
+                    write!(out, "<mpadded width=\"0\">{tmp}</mpadded>")?;
+                }
+                BoxSize { width: 0.0, italic: 0.0, ..b }
+            }
+            NodeKind::Shift { body, dx, dy } => {
+                let mut tmp = String::new();
+                let mut b = self.write_list(from_ref(&**body), &mut tmp, ctx, None, None)?;
+                b.italic = 0.0;
+                if let Some(dx) = dx {
+                    let x = len(dx, ctx);
+                    tmp = format!("<mrow style=\"margin-left:{};margin-right:{}\">{tmp}</mrow>", em(x), em(-x));
+                }
+                if let Some(dy) = dy {
+                    tmp = raise_to_ml(&tmp, len(dy, ctx) * s, &mut b, s);
+                }
+                out.push_str(&tmp);
+                b
+            }
+            NodeKind::Rule { width, height, depth, raise, blank } => {
+                let (w, h, d) = (len(width, ctx).max(0.0), len(height, ctx).max(0.0), len(depth, ctx).max(0.0));
+                let bg = if *blank { "" } else { " mathbackground=\"currentColor\"" };
+                let space = format!("<mspace width=\"{}\" height=\"{}\" depth=\"{}\"{bg}></mspace>", em(w), em(h), em(d));
+                let mut b = BoxSize { width: w * s, height: h * s, depth: d * s, italic: 0.0 };
+                match raise {
+                    Some(r) => out.push_str(&raise_to_ml(&space, len(r, ctx) * s, &mut b, s)),
+                    None => out.push_str(&space),
+                }
+                b
+            }
+            NodeKind::Boxed { body, width, align, frame } => {
+                let mut tmp = String::new();
+                let mut b = self.write_list(body, &mut tmp, ctx, None, None)?;
+                let mut wrapped = false;
+                if let Some(w) = width {
+                    let w = len(w, ctx) * s;
+                    let l = match align {
+                        Some(Align::Left) => 0.0,
+                        Some(Align::Right) => w - b.width,
+                        _ => (w - b.width) / 2.0,
+                    }
+                    .max(0.0);
+                    tmp = format!("<mpadded width=\"{}\" lspace=\"{}\">{tmp}</mpadded>", em(w / s), em(l / s));
+                    b = BoxSize { width: w, italic: 0.0, ..b };
+                    wrapped = true;
+                }
+                if matches!(align, Some(Align::Middle)) || (width.is_none() && matches!(align, Some(Align::Center))) {
+                    let v = self.k(K::AxisHeight, ctx) - (b.height - b.depth) / 2.0;
+                    tmp = raise_to_ml(&tmp, v, &mut b, s);
+                    wrapped = true;
+                }
+                if *frame {
+                    write!(out, "<mrow style=\"padding:{};{}\">{tmp}</mrow>", em(FRAME_PADDING), lines_to_css([Line::Solid; 4]))?;
+                    let p = FRAME_PADDING * s;
+                    b = BoxSize { width: b.width + 2.0 * p, height: b.height + p, depth: b.depth + p, italic: 0.0 };
+                } else if wrapped {
+                    out.push_str(&tmp);
+                } else {
+                    write!(out, "<mrow>{tmp}</mrow>")?;
+                }
+                b
+            }
+            NodeKind::Table(table) => self.write_table(table, out, ctx)?,
+            NodeKind::Equation { body, numbered, display } => {
+                let c = self.restyle(ctx, if *display { MathStyle::Display } else { MathStyle::Text });
+                let (notag, labels) = marks(body);
+                let number = (*numbered && !notag).then(|| self.next_number());
+                write!(out, "<mstyle displaystyle=\"{display}\" scriptlevel=\"0\">")?;
+                let lines = split_lines(body);
+                let b = if lines.len() > 1 { self.write_lines(&lines, &[Align::Center], [None; 3], out, c)? } else { self.write_list(body, out, c, None, None)? };
+                let b = match number {
+                    Some(n) => {
+                        let text = format!("({n})");
+                        let id = labels.first().map_or(String::new(), |l| format!(" id=\"mjx-eqn:{}\"", escape_to_ml(l)));
+                        write!(out, "<mspace width=\"{}\"></mspace><mtext{id}>{text}</mtext>", em(TAG_GAP))?;
+                        combine(&[(b, false), (space_box(TAG_GAP * c.size), false), (self.text_box(&text, c), false)])
+                    }
+                    None => b,
+                };
+                out.push_str("</mstyle>");
+                b
+            }
+            NodeKind::IndentAlign { body, first, shift, last, align } => {
+                let lines = split_lines(body);
+                if lines.len() > 1 {
+                    self.write_lines(&lines, align, [*first, *shift, *last], out, ctx)?
+                } else {
+                    out.push_str("<mrow>");
+                    let indent = first.map_or(0.0, |f| len(&f, ctx));
+                    if indent != 0.0 {
+                        write!(out, "<mspace width=\"{}\"></mspace>", em(indent))?;
+                    }
+                    let b = self.write_list(body, out, ctx, None, None)?;
+                    out.push_str("</mrow>");
+                    combine(&[(space_box(indent * s), false), (b, false)])
+                }
+            }
+            NodeKind::HLine(_) | NodeKind::HFill | NodeKind::Break(_) | NodeKind::BreakAlign { .. } | NodeKind::Nonscript | NodeKind::Label(_) | NodeKind::NoTag => {
+                BoxSize::default()
+            }
+            NodeKind::Ref { label, eq } => {
+                let text = match (self.labels.borrow().get(label), eq) {
+                    (Some(n), true) => format!("({n})"),
+                    (Some(n), false) => n.to_string(),
+                    (None, _) => "???".to_string(),
+                };
+                write!(out, "<mrow href=\"#mjx-eqn:{}\"><mtext>{text}</mtext></mrow>", escape_to_ml(label))?;
+                self.text_box(&text, ctx)
+            }
+            NodeKind::Token { tag, attrs, text } => {
+                let font = attrs.iter().find(|(k, _)| k == "mathvariant").map_or(FontStyle::Normal, |(_, v)| match v.as_str() {
+                    "bold" => FontStyle::Bold,
+                    "italic" => FontStyle::Italic,
+                    "bold-italic" => FontStyle::BoldItalic,
+                    "double-struck" => FontStyle::DoubleStruck,
+                    "fraktur" => FontStyle::Fraktur,
+                    "bold-fraktur" => FontStyle::BoldFraktur,
+                    "script" => FontStyle::Script,
+                    "bold-script" => FontStyle::BoldScript,
+                    "sans-serif" => FontStyle::SansSerif,
+                    "bold-sans-serif" => FontStyle::BoldSansSerif,
+                    "sans-serif-italic" => FontStyle::SansSerifItalic,
+                    "sans-serif-bold-italic" => FontStyle::SansSerifBoldItalic,
+                    "monospace" => FontStyle::Monospace,
+                    _ => FontStyle::Normal,
+                });
+                let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).and_then(|(_, v)| Length::parse(v)).map_or(0.0, |l| len(&l, ctx));
+                let mut rendered: String = attrs
+                    .iter()
+                    .filter(|(k, v)| k != "mathvariant" || v == "normal")
+                    .map(|(k, v)| format!(" {}=\"{}\"", escape_to_ml(k), escape_to_ml(v)))
+                    .collect();
+                let content = to_math_alnum(text, font);
+                match tag.as_str() {
+                    "mspace" => {
+                        write!(out, "<mspace{rendered}></mspace>")?;
+                        BoxSize { width: attr("width") * s, height: attr("height") * s, depth: attr("depth") * s, italic: 0.0 }
+                    }
+                    "mglyph" => {
+                        write!(out, "<mglyph{rendered}></mglyph>")?;
+                        BoxSize { width: attr("width") * s, height: attr("height") * s, ..Default::default() }
+                    }
+                    "ms" => {
+                        let quoted = format!("\"{}\"", content.replace(' ', "\u{a0}"));
+                        write!(out, "<mtext{rendered}>{}</mtext>", escape_to_ml(&quoted))?;
+                        self.text_box(&quoted, ctx)
+                    }
+                    "mo" => {
+                        for name in ["lspace", "rspace"] {
+                            if !attrs.iter().any(|(k, _)| k == name) {
+                                write!(rendered, " {name}=\"0\"")?;
+                            }
+                        }
+                        write!(out, "<mo{rendered}>{}</mo>", escape_to_ml(&content))?;
+                        let b = self.text_box(&content, ctx);
+                        BoxSize { width: b.width + (attr("lspace") + attr("rspace")) * s, ..b }
+                    }
+                    _ => {
+                        write!(out, "<{tag}{rendered}>{}</{tag}>", escape_to_ml(&content))?;
+                        self.text_box(&content, ctx)
+                    }
+                }
+            }
+        })
+    }
+
     fn k(&self, c: K, ctx: Ctx) -> f32 {
         self.font.constant(c) * ctx.size
     }
@@ -924,7 +1364,8 @@ impl MathML<'_> {
 impl Render for MathML<'_> {
     type Output = String;
 
-    fn render(&self, nodes: &[Node]) -> Result<Rendered<Self::Output>, RenderError> {
+    fn render(&self, formula: &Formula) -> Result<Rendered<Self::Output>, RenderError> {
+        let nodes = formula.0.as_slice();
         self.counter.set(0);
         self.missing.borrow_mut().clear();
         let mut labels = HashMap::new();
@@ -949,429 +1390,6 @@ impl Render for MathML<'_> {
             em(depth)
         );
         Ok(Rendered { data, width, height, depth, missing: self.missing.take() })
-    }
-
-    fn write(&self, node: &Node, out: &mut Self::Output, ctx: Ctx) -> Result<BoxSize, RenderError> {
-        let s = ctx.size;
-        Ok(match &node.kind {
-            NodeKind::Row(row) => {
-                out.push_str("<mrow>");
-                let b = self.write_list(row, out, ctx, None, None)?;
-                out.push_str("</mrow>");
-                b
-            }
-            NodeKind::Identifier { content, font } => {
-                let text = to_math_alnum(content, *font);
-                let normal = if text.chars().count() == 1 && (*font == FontStyle::Normal || text == *content) { " mathvariant=\"normal\"" } else { "" };
-                write!(out, "<mi{normal}>{}</mi>", escape_to_ml(&text))?;
-                self.text_box(&text, ctx)
-            }
-            NodeKind::Number { content, font } => {
-                let text = to_math_alnum(content, *font);
-                write!(out, "<mn>{}</mn>", escape_to_ml(&text))?;
-                self.text_box(&text, ctx)
-            }
-            NodeKind::Text { content, font } => {
-                let text = to_math_alnum(content, *font).replace(' ', "\u{a0}");
-                let tag = if *font == FontStyle::MathItalic { "mi" } else { "mtext" };
-                write!(out, "<{tag}>{}</{tag}>", escape_to_ml(&text))?;
-                self.text_box(&text, ctx)
-            }
-            NodeKind::Operator { content, font, stretchy, large, limits: _, movable_limits } => {
-                let text = to_math_alnum(content, *font);
-                let large = *large || op_def(&text).is_some_and(|d| d.largeop);
-                out.push_str(&mo_to_ml(&text, *stretchy, symmetric_of(&text), large, *movable_limits, ""));
-                if large && ctx.style == MathStyle::Display { self.large_op(&text, ctx) } else { self.text_box(&text, ctx) }
-            }
-            NodeKind::Op { body, .. } => {
-                out.push_str("<mrow>");
-                let b = self.write_list(body, out, ctx, None, None)?;
-                out.push_str("</mrow>");
-                b
-            }
-            NodeKind::Space { width, .. } => {
-                let w = len(width, ctx);
-                if w < 0.0 {
-                    write!(out, "<mspace width=\"0\" style=\"margin-left:{}\"></mspace>", em(w))?;
-                } else {
-                    write!(out, "<mspace width=\"{}\"></mspace>", em(w))?;
-                }
-                space_box(w * s)
-            }
-            NodeKind::Frac { numerator, denominator, thickness, open, close } => {
-                let display = ctx.style == MathStyle::Display;
-                let delim = if display { 1.45 } else { 0.85 } * P_HEIGHT;
-                out.push_str("<mrow>");
-                match open {
-                    Some(o) => out.push_str(&sized_mo_to_ml(o, delim)),
-                    None => write!(out, "<mspace width=\"{}\"></mspace>", em(NULL_DELIMITER))?,
-                }
-                match thickness {
-                    Some(t) => write!(out, "<mfrac linethickness=\"{}\" style=\"padding-inline:0\">", em(len(t, ctx).max(0.0)))?,
-                    None => out.push_str("<mfrac style=\"padding-inline:0\">"),
-                }
-                let inc = if display { 0 } else { 1 };
-                let num = self.sub(numerator, out, ctx, inc, false)?;
-                let den = self.sub(denominator, out, ctx, inc, true)?;
-                out.push_str("</mfrac>");
-                match close {
-                    Some(c) => out.push_str(&sized_mo_to_ml(c, delim)),
-                    None => write!(out, "<mspace width=\"{}\"></mspace>", em(NULL_DELIMITER))?,
-                }
-                out.push_str("</mrow>");
-                let k = |c| self.k(c, ctx);
-                let t = thickness.map_or(k(K::FractionRuleThickness), |t| len(&t, ctx).max(0.0) * s);
-                let a = k(K::AxisHeight);
-                let (u, v) = if t > 0.0 {
-                    let (up, gn, down, gd) = if display {
-                        (K::FractionNumeratorDisplayStyleShiftUp, K::FractionNumDisplayStyleGapMin, K::FractionDenominatorDisplayStyleShiftDown, K::FractionDenomDisplayStyleGapMin)
-                    } else {
-                        (K::FractionNumeratorShiftUp, K::FractionNumeratorGapMin, K::FractionDenominatorShiftDown, K::FractionDenominatorGapMin)
-                    };
-                    (k(up).max(a + t / 2.0 + k(gn) + num.depth), k(down).max(t / 2.0 + k(gd) + den.height - a))
-                } else {
-                    let (up, down, gap) = if display {
-                        (K::StackTopDisplayStyleShiftUp, K::StackBottomDisplayStyleShiftDown, K::StackDisplayStyleGapMin)
-                    } else {
-                        (K::StackTopShiftUp, K::StackBottomShiftDown, K::StackGapMin)
-                    };
-                    let (mut u, mut v) = (k(up), k(down));
-                    let delta = k(gap) - ((v - den.height) + (u - num.depth));
-                    if delta > 0.0 {
-                        u += delta / 2.0;
-                        v += delta - delta / 2.0;
-                    }
-                    (u, v)
-                };
-                let bar = t > 0.0;
-                let frac = BoxSize {
-                    width: num.width.max(den.width),
-                    height: (u + num.height).max(den.height - v).max(if bar { a + t / 2.0 } else { f32::MIN }),
-                    depth: (num.depth - u).max(v + den.depth).max(if bar { t / 2.0 - a } else { f32::MIN }).max(0.0),
-                    italic: 0.0,
-                };
-                let side = |d: &Option<Cow<'static, str>>| match d.as_deref() {
-                    Some(d) => self.stretch_char(d, true).map_or_else(|| self.text_box(d, ctx), |c| self.stretch_v(c, frac.height, frac.depth, true, Some(delim * s), Some(delim * s), ctx)),
-                    None => space_box(NULL_DELIMITER * s),
-                };
-                combine(&[(side(open), open.is_some()), (frac, false), (side(close), close.is_some())])
-            }
-            NodeKind::Root { radicand, index, up, left } => {
-                let inner = Ctx { cramped: true, ..ctx };
-                let base = match index {
-                    Some(_) => {
-                        out.push_str("<mroot>");
-                        self.write(radicand, out, inner)?
-                    }
-                    None => {
-                        out.push_str("<msqrt>");
-                        self.write_list(from_ref(&**radicand), out, inner, None, None)?
-                    }
-                };
-                let idx = match index {
-                    Some(index) => {
-                        let ictx = self.child_ctx(inner, 2, true).0;
-                        let mut tmp = String::new();
-                        let ib = self.sub(index, &mut tmp, inner, 2, true)?;
-                        if up.is_none() && left.is_none() {
-                            out.push_str(&tmp);
-                            Some(ib)
-                        } else {
-                            let dy = up.map_or(0.0, |u| len(&u, ictx));
-                            let dx = left.map_or(0.0, |l| len(&l, ictx));
-                            let b = BoxSize { width: (ib.width + dx * ictx.size).max(0.0), height: (ib.height + dy * ictx.size).max(0.0), depth: (ib.depth - dy * ictx.size).max(0.0), italic: 0.0 };
-                            write!(
-                                out,
-                                "<mpadded width=\"{}\" height=\"{}\" depth=\"{}\" voffset=\"{}\">{tmp}</mpadded>",
-                                em(b.width / ictx.size),
-                                em(b.height / ictx.size),
-                                em(b.depth / ictx.size),
-                                em(dy)
-                            )?;
-                            Some(b)
-                        }
-                    }
-                    None => None,
-                };
-                out.push_str(if index.is_some() { "</mroot>" } else { "</msqrt>" });
-                let k = |c| self.k(c, ctx);
-                let gap = k(if ctx.style == MathStyle::Display { K::RadicalDisplayStyleVerticalGap } else { K::RadicalVerticalGap });
-                let (t, extra) = (k(K::RadicalRuleThickness), k(K::RadicalExtraAscender));
-                let g = glyph_box(self.shape('\u{221A}', (t + gap + base.height + base.depth) / s, true).unwrap_or_default(), s);
-                let height = base.height.max(base.height + gap + t + extra);
-                let sq = BoxSize { width: g.width + base.width, height, depth: base.depth.max(g.height + g.depth + extra - height), italic: 0.0 };
-                match idx {
-                    None => sq,
-                    Some(i) => {
-                        let (before, after) = (k(K::RadicalKernBeforeDegree).max(0.0), k(K::RadicalKernAfterDegree).max(-i.width));
-                        let raise = self.font.constant(K::RadicalDegreeBottomRaisePercent) * (sq.height + sq.depth);
-                        BoxSize {
-                            width: before + i.width + after + sq.width,
-                            height: (raise - sq.depth + i.height).max(sq.height),
-                            depth: (sq.depth - raise + i.depth).max(sq.depth),
-                            italic: 0.0,
-                        }
-                    }
-                }
-            }
-            NodeKind::Script { base, sub, sup } => self.write_scripts(base, sub.as_deref(), sup.as_deref(), out, ctx)?,
-            NodeKind::UnderOver { base, under, over, .. } => {
-                if ctx.style != MathStyle::Display && is_movable(base) {
-                    self.write_scripts(base, under.as_deref(), over.as_deref(), out, ctx)?
-                } else {
-                    self.write_limits(base, under.as_deref(), over.as_deref(), false, out, ctx)?
-                }
-            }
-            NodeKind::Accent { base, accent, stretchy } => {
-                let mark = Node::new(NodeKind::Operator { content: accent.clone(), font: FontStyle::Normal, stretchy: *stretchy, large: false, limits: false, movable_limits: false });
-                self.write_limits(base, None, Some(&mark), true, out, ctx)?
-            }
-            NodeKind::Fenced { open, close, body } => {
-                out.push_str("<mrow>");
-                let b = self.write_list(body, out, ctx, open.as_deref(), close.as_deref())?;
-                out.push_str("</mrow>");
-                b
-            }
-            NodeKind::BigDelimiter { content, size } => {
-                let text = content.as_deref().unwrap_or("");
-                out.push_str(&sized_mo_to_ml(text, *size));
-                self.text_box(text, ctx)
-            }
-            NodeKind::Not(content) => {
-                out.push_str("<mrow><mpadded width=\"0\"><mtext>\u{29F8}</mtext></mpadded>");
-                let slash = BoxSize { width: 0.0, ..self.text_box("\u{29F8}", ctx) };
-                let b = self.write(content, out, ctx)?;
-                out.push_str("</mrow>");
-                combine(&[(slash, false), (b, core_op(content).is_some())])
-            }
-            NodeKind::Style { style, body } => {
-                let (display, level) = match style {
-                    MathStyle::Display => (true, 0),
-                    MathStyle::Text => (false, 0),
-                    MathStyle::Script => (false, 1),
-                    MathStyle::ScriptScript => (false, 2),
-                };
-                write!(out, "<mstyle displaystyle=\"{display}\" scriptlevel=\"{level}\">")?;
-                let b = self.write_list(body, out, self.restyle(ctx, *style), None, None)?;
-                out.push_str("</mstyle>");
-                b
-            }
-            NodeKind::Size { scale, body } => {
-                write!(out, "<mstyle mathsize=\"{}\">", em(*scale))?;
-                let b = self.write_list(body, out, Ctx { size: s * scale, ..ctx }, None, None)?;
-                out.push_str("</mstyle>");
-                b
-            }
-            NodeKind::Choice(body) => {
-                let i = match ctx.style {
-                    MathStyle::Display => 0,
-                    MathStyle::Text => 1,
-                    MathStyle::Script => 2,
-                    MathStyle::ScriptScript => 3,
-                };
-                self.write(&body[i], out, ctx)?
-            }
-            NodeKind::Phantom { body, keep_width, keep_height } => {
-                let attrs = match (keep_width, keep_height) {
-                    (true, false) => " height=\"0\" depth=\"0\"",
-                    (false, true) => " width=\"0\"",
-                    _ => "",
-                };
-                if !attrs.is_empty() {
-                    write!(out, "<mpadded{attrs}>")?;
-                }
-                out.push_str("<mphantom>");
-                let b = self.write_list(from_ref(&**body), out, ctx, None, None)?;
-                out.push_str("</mphantom>");
-                if !attrs.is_empty() {
-                    out.push_str("</mpadded>");
-                }
-                match (keep_width, keep_height) {
-                    (true, false) => BoxSize { height: 0.0, depth: 0.0, ..b },
-                    (false, true) => BoxSize { width: 0.0, italic: 0.0, ..b },
-                    _ => b,
-                }
-            }
-            NodeKind::Smash { body, height, depth } => {
-                let (h0, d0) = match (height, depth) {
-                    (true, false) => (true, false),
-                    (false, true) => (false, true),
-                    _ => (true, true),
-                };
-                write!(out, "<mpadded{}{}>", if h0 { " height=\"0\"" } else { "" }, if d0 { " depth=\"0\"" } else { "" })?;
-                let b = self.write_list(from_ref(&**body), out, ctx, None, None)?;
-                out.push_str("</mpadded>");
-                BoxSize { height: if h0 { 0.0 } else { b.height }, depth: if d0 { 0.0 } else { b.depth }, ..b }
-            }
-            NodeKind::Lap { body, left } => {
-                let mut tmp = String::new();
-                let b = self.write_list(from_ref(&**body), &mut tmp, ctx, None, None)?;
-                if *left {
-                    write!(out, "<mpadded width=\"0\"><mrow style=\"margin-left:{}\">{tmp}</mrow></mpadded>", em(-b.width / s))?;
-                } else {
-                    write!(out, "<mpadded width=\"0\">{tmp}</mpadded>")?;
-                }
-                BoxSize { width: 0.0, italic: 0.0, ..b }
-            }
-            NodeKind::Shift { body, dx, dy } => {
-                let mut tmp = String::new();
-                let mut b = self.write_list(from_ref(&**body), &mut tmp, ctx, None, None)?;
-                b.italic = 0.0;
-                if let Some(dx) = dx {
-                    let x = len(dx, ctx);
-                    tmp = format!("<mrow style=\"margin-left:{};margin-right:{}\">{tmp}</mrow>", em(x), em(-x));
-                }
-                if let Some(dy) = dy {
-                    tmp = raise_to_ml(&tmp, len(dy, ctx) * s, &mut b, s);
-                }
-                out.push_str(&tmp);
-                b
-            }
-            NodeKind::Rule { width, height, depth, raise, blank } => {
-                let (w, h, d) = (len(width, ctx).max(0.0), len(height, ctx).max(0.0), len(depth, ctx).max(0.0));
-                let bg = if *blank { "" } else { " mathbackground=\"currentColor\"" };
-                let space = format!("<mspace width=\"{}\" height=\"{}\" depth=\"{}\"{bg}></mspace>", em(w), em(h), em(d));
-                let mut b = BoxSize { width: w * s, height: h * s, depth: d * s, italic: 0.0 };
-                match raise {
-                    Some(r) => out.push_str(&raise_to_ml(&space, len(r, ctx) * s, &mut b, s)),
-                    None => out.push_str(&space),
-                }
-                b
-            }
-            NodeKind::Boxed { body, width, align, frame } => {
-                let mut tmp = String::new();
-                let mut b = self.write_list(body, &mut tmp, ctx, None, None)?;
-                let mut wrapped = false;
-                if let Some(w) = width {
-                    let w = len(w, ctx) * s;
-                    let l = match align {
-                        Some(Align::Left) => 0.0,
-                        Some(Align::Right) => w - b.width,
-                        _ => (w - b.width) / 2.0,
-                    }
-                    .max(0.0);
-                    tmp = format!("<mpadded width=\"{}\" lspace=\"{}\">{tmp}</mpadded>", em(w / s), em(l / s));
-                    b = BoxSize { width: w, italic: 0.0, ..b };
-                    wrapped = true;
-                }
-                if matches!(align, Some(Align::Middle)) || (width.is_none() && matches!(align, Some(Align::Center))) {
-                    let v = self.k(K::AxisHeight, ctx) - (b.height - b.depth) / 2.0;
-                    tmp = raise_to_ml(&tmp, v, &mut b, s);
-                    wrapped = true;
-                }
-                if *frame {
-                    write!(out, "<mrow style=\"padding:{};{}\">{tmp}</mrow>", em(FRAME_PADDING), lines_to_css([Line::Solid; 4]))?;
-                    let p = FRAME_PADDING * s;
-                    b = BoxSize { width: b.width + 2.0 * p, height: b.height + p, depth: b.depth + p, italic: 0.0 };
-                } else if wrapped {
-                    out.push_str(&tmp);
-                } else {
-                    write!(out, "<mrow>{tmp}</mrow>")?;
-                }
-                b
-            }
-            NodeKind::Table(table) => self.write_table(table, out, ctx)?,
-            NodeKind::Equation { body, numbered, display } => {
-                let c = self.restyle(ctx, if *display { MathStyle::Display } else { MathStyle::Text });
-                let (notag, labels) = marks(body);
-                let number = (*numbered && !notag).then(|| self.next_number());
-                write!(out, "<mstyle displaystyle=\"{display}\" scriptlevel=\"0\">")?;
-                let lines = split_lines(body);
-                let b = if lines.len() > 1 { self.write_lines(&lines, &[Align::Center], [None; 3], out, c)? } else { self.write_list(body, out, c, None, None)? };
-                let b = match number {
-                    Some(n) => {
-                        let text = format!("({n})");
-                        let id = labels.first().map_or(String::new(), |l| format!(" id=\"mjx-eqn:{}\"", escape_to_ml(l)));
-                        write!(out, "<mspace width=\"{}\"></mspace><mtext{id}>{text}</mtext>", em(TAG_GAP))?;
-                        combine(&[(b, false), (space_box(TAG_GAP * c.size), false), (self.text_box(&text, c), false)])
-                    }
-                    None => b,
-                };
-                out.push_str("</mstyle>");
-                b
-            }
-            NodeKind::IndentAlign { body, first, shift, last, align } => {
-                let lines = split_lines(body);
-                if lines.len() > 1 {
-                    self.write_lines(&lines, align, [*first, *shift, *last], out, ctx)?
-                } else {
-                    out.push_str("<mrow>");
-                    let indent = first.map_or(0.0, |f| len(&f, ctx));
-                    if indent != 0.0 {
-                        write!(out, "<mspace width=\"{}\"></mspace>", em(indent))?;
-                    }
-                    let b = self.write_list(body, out, ctx, None, None)?;
-                    out.push_str("</mrow>");
-                    combine(&[(space_box(indent * s), false), (b, false)])
-                }
-            }
-            NodeKind::HLine(_) | NodeKind::HFill | NodeKind::Break(_) | NodeKind::BreakAlign { .. } | NodeKind::Nonscript | NodeKind::Label(_) | NodeKind::NoTag => {
-                BoxSize::default()
-            }
-            NodeKind::Ref { label, eq } => {
-                let text = match (self.labels.borrow().get(label), eq) {
-                    (Some(n), true) => format!("({n})"),
-                    (Some(n), false) => n.to_string(),
-                    (None, _) => "???".to_string(),
-                };
-                write!(out, "<mrow href=\"#mjx-eqn:{}\"><mtext>{text}</mtext></mrow>", escape_to_ml(label))?;
-                self.text_box(&text, ctx)
-            }
-            NodeKind::Token { tag, attrs, text } => {
-                let font = attrs.iter().find(|(k, _)| k == "mathvariant").map_or(FontStyle::Normal, |(_, v)| match v.as_str() {
-                    "bold" => FontStyle::Bold,
-                    "italic" => FontStyle::Italic,
-                    "bold-italic" => FontStyle::BoldItalic,
-                    "double-struck" => FontStyle::DoubleStruck,
-                    "fraktur" => FontStyle::Fraktur,
-                    "bold-fraktur" => FontStyle::BoldFraktur,
-                    "script" => FontStyle::Script,
-                    "bold-script" => FontStyle::BoldScript,
-                    "sans-serif" => FontStyle::SansSerif,
-                    "bold-sans-serif" => FontStyle::BoldSansSerif,
-                    "sans-serif-italic" => FontStyle::SansSerifItalic,
-                    "sans-serif-bold-italic" => FontStyle::SansSerifBoldItalic,
-                    "monospace" => FontStyle::Monospace,
-                    _ => FontStyle::Normal,
-                });
-                let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).and_then(|(_, v)| Length::parse(v)).map_or(0.0, |l| len(&l, ctx));
-                let mut rendered: String = attrs
-                    .iter()
-                    .filter(|(k, v)| k != "mathvariant" || v == "normal")
-                    .map(|(k, v)| format!(" {}=\"{}\"", escape_to_ml(k), escape_to_ml(v)))
-                    .collect();
-                let content = to_math_alnum(text, font);
-                match tag.as_str() {
-                    "mspace" => {
-                        write!(out, "<mspace{rendered}></mspace>")?;
-                        BoxSize { width: attr("width") * s, height: attr("height") * s, depth: attr("depth") * s, italic: 0.0 }
-                    }
-                    "mglyph" => {
-                        write!(out, "<mglyph{rendered}></mglyph>")?;
-                        BoxSize { width: attr("width") * s, height: attr("height") * s, ..Default::default() }
-                    }
-                    "ms" => {
-                        let quoted = format!("\"{}\"", content.replace(' ', "\u{a0}"));
-                        write!(out, "<mtext{rendered}>{}</mtext>", escape_to_ml(&quoted))?;
-                        self.text_box(&quoted, ctx)
-                    }
-                    "mo" => {
-                        for name in ["lspace", "rspace"] {
-                            if !attrs.iter().any(|(k, _)| k == name) {
-                                write!(rendered, " {name}=\"0\"")?;
-                            }
-                        }
-                        write!(out, "<mo{rendered}>{}</mo>", escape_to_ml(&content))?;
-                        let b = self.text_box(&content, ctx);
-                        BoxSize { width: b.width + (attr("lspace") + attr("rspace")) * s, ..b }
-                    }
-                    _ => {
-                        write!(out, "<{tag}{rendered}>{}</{tag}>", escape_to_ml(&content))?;
-                        self.text_box(&content, ctx)
-                    }
-                }
-            }
-        })
     }
 }
 

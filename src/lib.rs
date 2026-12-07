@@ -1,20 +1,27 @@
 #[path = "BaseMapSyntax.rs"]
 mod base_map;
 mod handlers;
+#[cfg_attr(not(feature = "custom"), allow(dead_code))]
 mod node;
 mod parser;
+mod render;
 mod token;
-pub mod render;
 
 use core::fmt;
 
-pub use node::*;
+pub use render::{Render, RenderError, Rendered};
 pub use token::TokenizationErrorKind;
-pub use render::font::{MathFont, STIX_TWO_MATH, font_face_css};
-#[cfg(feature = "otf")]
+
+#[cfg(feature = "custom")]
+pub use node::{Align, AtomKind, Column, FontStyle, Length, Line, LineBreak, MathStyle, Node, NodeKind, Table, Unit};
+#[cfg(feature = "custom")]
+pub use render::font::{Construction, Glyph, MathConstant, MathFont};
+#[cfg(any(feature = "mathml", feature = "custom"))]
+pub use render::font::{STIX_TWO_MATH, font_face_css};
+#[cfg(all(feature = "otf", any(feature = "mathml", feature = "custom")))]
 pub use render::font::OtfFont;
+#[cfg(feature = "mathml")]
 pub use render::mathml::MathML;
-pub use render::{Render, Rendered};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErrorKind {
@@ -68,17 +75,56 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Parses MathJax base TeX into IR nodes.
-pub fn parse(source: &str) -> Result<Vec<Node>, ParseError> {
-    parser::Parser::new(source).parse_all()
+/// A parsed formula, ready to be passed to a [`Render`] implementation.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(any(feature = "custom", feature = "mathml")), allow(dead_code))]
+pub struct Formula(pub(crate) Vec<node::Node>);
+
+#[cfg(feature = "custom")]
+impl Formula {
+    pub fn new(nodes: Vec<node::Node>) -> Self {
+        Self(nodes)
+    }
+
+    pub fn nodes(&self) -> &[Node] {
+        &self.0
+    }
+
+    pub fn nodes_mut(&mut self) -> &mut Vec<node::Node> {
+        &mut self.0
+    }
+
+    pub fn into_nodes(self) -> Vec<node::Node> {
+        self.0
+    }
+}
+
+#[cfg(feature = "custom")]
+impl From<Vec<node::Node>> for Formula {
+    fn from(nodes: Vec<node::Node>) -> Self {
+        Self(nodes)
+    }
+}
+
+#[cfg(feature = "custom")]
+impl From<Formula> for Vec<node::Node> {
+    fn from(formula: Formula) -> Self {
+        formula.0
+    }
+}
+
+/// Parses MathJax base TeX into a [`Formula`].
+pub fn parse(source: &str) -> Result<Formula, ParseError> {
+    parser::Parser::new(source).parse_all().map(Formula)
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::node::*;
 
     fn parse_ok(inp: &str) -> Vec<Node> {
-        parse(inp).unwrap_or_else(|e| panic!("{inp}: {e}"))
+        parse(inp).unwrap_or_else(|e| panic!("{inp}: {e}")).0
     }
 
     fn one(inp: &str) -> NodeKind {
@@ -407,25 +453,18 @@ mod test {
         }
     }
 
-    use crate::render::{Render, mathml::MathML};
-    use std::fs;
-
+    #[cfg(feature = "mathml")]
     #[test]
     fn main() {
+        use crate::render::{Render, mathml::MathML};
+
         //let a = parse("\\int_{0}^{\\infty} e^{-x^2} \\, dx = \\frac{\\sqrt{\\pi}}{2}").unwrap();
         //let a = parse("\\sum_{i=1}^{n} \\frac{n(n+1)}{2}").unwrap();
         let a = parse(r"\fbox{abc}").unwrap();
-        for n in &a {
-            println!("node -- {:?}", n);
-        }
         let b = MathML::new();
         let c = b.render(&a);
         if let Ok(s) = c {
-            let text = format!("<html><body>{}</body></html>", s.data);
-            let b = fs::write("_sandbox/main.html", text);
-            println!("{b:?}");
+            println!("{s:?}")
         }
-
-        
     }
 }
