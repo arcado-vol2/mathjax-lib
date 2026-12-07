@@ -10,8 +10,8 @@ mod opdict;
 use crate::Formula;
 
 /// Rendered formula; sizes are in em of the font size the formula is shown at.
-#[derive(Debug)]
-pub struct Rendered<T> {
+#[derive(Debug, Clone)]
+pub struct Rendered<T> where  T: Clone {
     pub data: T,
     pub width: f32,
     /// Height above the baseline.
@@ -34,7 +34,7 @@ impl From<std::fmt::Error> for RenderError {
 }
 
 pub trait Render {
-    type Output;
+    type Output: Clone;
 
     fn render(&self, formula: &Formula) -> Result<Rendered<Self::Output>, RenderError>;
 }
