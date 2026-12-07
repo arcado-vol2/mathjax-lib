@@ -18,7 +18,7 @@ pub use node::{Align, AtomKind, Column, FontStyle, Length, Line, LineBreak, Math
 pub use render::font::{Construction, Glyph, MathConstant, MathFont};
 #[cfg(any(feature = "mathml", feature = "custom"))]
 pub use render::font::{STIX_TWO_MATH, font_face_css};
-#[cfg(all(feature = "otf", any(feature = "mathml", feature = "custom")))]
+#[cfg(feature = "otf")]
 pub use render::font::OtfFont;
 #[cfg(feature = "mathml")]
 pub use render::mathml::MathML;
