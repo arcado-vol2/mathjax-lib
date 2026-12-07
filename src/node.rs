@@ -143,7 +143,7 @@ pub struct Column {
     pub width: Option<Length>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Table {
     pub rows: Vec<Vec<Node>>,
     pub columns: Vec<Column>,
@@ -186,7 +186,7 @@ impl Default for Table {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub atom: Option<AtomKind>,
     pub kind: NodeKind,
@@ -203,7 +203,7 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NodeKind {
     Row(Vec<Node>),
     Identifier {
