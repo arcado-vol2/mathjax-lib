@@ -1,0 +1,3 @@
+src/BaseMapSyntax.rs text eol=lf
+src/render/opdict.rs text eol=lf
+src/render/fonts/*.rs text eol=lf
