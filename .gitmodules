@@ -1,0 +1,3 @@
+[submodule "refs/MathJax-src"]
+	path = refs/MathJax-src
+	url = https://github.com/mathjax/MathJax-src.git
