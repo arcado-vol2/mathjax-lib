@@ -70,7 +70,7 @@ fn script(p: &mut Parser, list: &mut Vec<Node>, sup: bool) -> Flowing {
     push(list, Node { atom, kind, raw_pos })
 }
 
-pub fn open(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn open(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let saved = p.env.clone();
     p.env.in_table = false;
     let result = p.parse_list(false);
@@ -82,41 +82,41 @@ pub fn open(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing
     }
 }
 
-pub fn close(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn close(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     Ok(Flow::Stop(Stop::Close))
 }
 
-pub fn bar(_: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn bar(_: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     let mut node = operator(name.to_string(), false);
     node.atom = Some(AtomKind::Ord);
     push(list, node)
 }
 
-pub fn tilde(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn tilde(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(list, Node::new(NodeKind::Text { content: Cow::Borrowed("\u{a0}"), font: FontStyle::Normal }))
 }
 
-pub fn space(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn space(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     Ok(Flow::Continue)
 }
 
-pub fn comment(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn comment(_: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     Ok(Flow::Continue)
 }
 
-pub fn hash(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn hash(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     Err(p.error(ErrorKind::CantUseHash))
 }
 
-pub fn superscript(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn superscript(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     script(p, list, true)
 }
 
-pub fn subscript(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn subscript(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     script(p, list, false)
 }
 
-pub fn prime(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn prime(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let base = list.pop().unwrap_or_else(empty_base);
     let mut count = 1;
     while matches!(p.peek()?, Some(Lexeme::Char(_, '\'' | '\u{2019}'))) {
@@ -136,11 +136,11 @@ pub fn prime(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowin
     push(list, Node { atom, kind, raw_pos })
 }
 
-pub fn entry(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn entry(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     if p.env.in_table { Ok(Flow::Stop(Stop::Cell)) } else { Err(p.misplaced(&Stop::Cell)) }
 }
 
-pub fn math_font(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn math_font(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let saved = p.env.clone();
     p.env.font = font_arg(args, 0);
     p.env.italic_font = font_arg(args, 1);
@@ -150,12 +150,12 @@ pub fn math_font(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) ->
     push(list, with_atom(AtomKind::Ord, NodeKind::Row(contents(result?))))
 }
 
-pub fn set_font(p: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn set_font(p: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     p.env.font = font_arg(args, 0);
     Ok(Flow::Continue)
 }
 
-pub fn set_style(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn set_style(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     Ok(Flow::Wrap(Wrap::Style(match str_arg(args, 0) {
         Some("D") => MathStyle::Display,
         Some("S") => MathStyle::Script,
@@ -164,27 +164,27 @@ pub fn set_style(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Fl
     })))
 }
 
-pub fn set_size(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn set_size(_: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     Ok(Flow::Wrap(Wrap::Size(num_arg(args, 0).unwrap_or(1.0))))
 }
 
-pub fn spacer(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn spacer(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     push(list, Node::new(NodeKind::Space { width: Length::em(num_arg(args, 0).unwrap_or(0.0)), no_break: false }))
 }
 
-pub fn discretionary_times(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn discretionary_times(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(list, operator("\u{2062}", false))
 }
 
-pub fn allow_break(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn allow_break(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(list, Node::new(NodeKind::Break(LineBreak::Allow)))
 }
 
-pub fn break_line(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn break_line(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(list, Node::new(NodeKind::Break(LineBreak::Newline)))
 }
 
-pub fn linebreak(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn linebreak(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let kind = match args.first() {
         Some(Arg::Break(kind)) => *kind,
         _ => LineBreak::Good,
@@ -192,7 +192,7 @@ pub fn linebreak(_: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) ->
     push(list, Node::new(NodeKind::Break(kind)))
 }
 
-pub fn left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     let delimiter = p.delimiter(false)?;
     match name {
         "right" => return Ok(Flow::Stop(Stop::Right(delimiter))),
@@ -231,12 +231,12 @@ pub fn left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -
     push(list, with_atom(AtomKind::Inner, NodeKind::Fenced { open: delimiter, close, body }))
 }
 
-pub fn named_fn(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn named_fn(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
     let content = str_arg(args, 0).unwrap_or(name).to_string();
     push(list, with_atom(AtomKind::Operator, NodeKind::Identifier { content: content.into(), font: FontStyle::Normal }))
 }
 
-pub fn named_op(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn named_op(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
     let content = str_arg(args, 0).unwrap_or(name).replace("&thinsp;", "\u{2006}");
     push(
         list,
@@ -255,7 +255,7 @@ pub fn named_op(_: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) 
 }
 
 #[allow(clippy::ptr_arg)]
-pub fn limits(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn limits(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let flag = bool_arg(args, 0);
     let misplaced = |p: &Parser| p.error(ErrorKind::MisplacedLimits);
     let Some(last) = list.last_mut() else { return Err(misplaced(p)) };
@@ -297,7 +297,7 @@ pub fn limits(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Fl
     Ok(Flow::Continue)
 }
 
-pub fn over(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn over(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
     let mut open = str_arg(args, 0).map(Cow::Borrowed);
     let mut close = str_arg(args, 1).map(Cow::Borrowed);
     let mut thickness = None;
@@ -315,13 +315,13 @@ pub fn over(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flow
     Ok(Flow::Infix(Infix { open, close, thickness }))
 }
 
-pub fn frac(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn frac(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let numerator = Box::new(p.parse_arg()?);
     let denominator = Box::new(p.parse_arg()?);
     push(list, Node::new(NodeKind::Frac { numerator, denominator, thickness: None, open: None, close: None }))
 }
 
-pub fn sqrt(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn sqrt(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let saved = (p.in_root, p.root_up.take(), p.root_left.take());
     p.in_root = true;
     let index = p.parse_optional();
@@ -332,7 +332,7 @@ pub fn sqrt(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing
     push(list, Node::new(NodeKind::Root { radicand, index, up, left }))
 }
 
-pub fn root(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn root(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let source = p.reader.read_up_to("of")?;
     let mut sub = p.nested(&source);
     sub.in_root = true;
@@ -341,7 +341,7 @@ pub fn root(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing
     push(list, Node::new(NodeKind::Root { radicand, index, up: sub.root_up, left: sub.root_left }))
 }
 
-pub fn move_root(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn move_root(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
     if !p.in_root {
         return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
     }
@@ -354,14 +354,14 @@ pub fn move_root(p: &mut Parser, _: &mut Vec<Node>, name: &str, args: &[Arg]) ->
     Ok(Flow::Continue)
 }
 
-pub fn accent(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn accent(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let mut base = p.parse_arg()?;
     fix_movable_limits(&mut base);
     let accent = hex_char(str_arg(args, 0).unwrap_or_default()).into();
     push(list, with_atom(AtomKind::Ord, NodeKind::Accent { base: Box::new(base), accent, stretchy: bool_arg(args, 1) }))
 }
 
-pub fn under_over(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn under_over(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
     let mark = Some(Box::new(operator(hex_char(str_arg(args, 0).unwrap_or_default()), true)));
     let base = Box::new(p.parse_arg()?);
     let (under, over) = if name.starts_with("over") { (None, mark) } else { (mark, None) };
@@ -372,21 +372,21 @@ pub fn under_over(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]
     push(list, node)
 }
 
-pub fn overset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn overset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let over = Some(Box::new(p.parse_arg()?));
     let mut base = p.parse_arg()?;
     fix_movable_limits(&mut base);
     push(list, Node::new(NodeKind::UnderOver { base: Box::new(base), under: None, over, scripts: false }))
 }
 
-pub fn underset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn underset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let under = Some(Box::new(p.parse_arg()?));
     let mut base = p.parse_arg()?;
     fix_movable_limits(&mut base);
     push(list, Node::new(NodeKind::UnderOver { base: Box::new(base), under, over: None, scripts: false }))
 }
 
-pub fn overunderset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn overunderset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let over = Some(Box::new(p.parse_arg()?));
     let under = Some(Box::new(p.parse_arg()?));
     let mut base = p.parse_arg()?;
@@ -394,7 +394,7 @@ pub fn overunderset(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) ->
     push(list, Node::new(NodeKind::UnderOver { base: Box::new(base), under, over, scripts: false }))
 }
 
-pub fn tex_atom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn tex_atom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let class = match args.first() {
         Some(Arg::Atom(class)) => *class,
         _ => AtomKind::Ord,
@@ -407,7 +407,7 @@ pub fn tex_atom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> 
     push(list, with_atom(class, kind))
 }
 
-pub fn vbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn vbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let source = p.text_arg()?;
     let mut sub = p.nested(&source);
     let body = sub.parse_all()?;
@@ -419,7 +419,7 @@ pub fn vbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flow
     push(list, with_atom(AtomKind::Ord, NodeKind::Boxed { body, width: sub.env.hsize, align: Some(align), frame: false }))
 }
 
-pub fn hsize(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn hsize(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     if p.peek()? == Some(Lexeme::Char(Code::Other, '=')) {
         p.next()?;
     }
@@ -427,7 +427,7 @@ pub fn hsize(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     Ok(Flow::Continue)
 }
 
-pub fn par_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn par_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let align = match p.optional_text()?.as_deref().map(str::trim) {
         None | Some("c") => Align::Center,
         Some("t") => Align::Top,
@@ -441,7 +441,7 @@ pub fn par_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flow
     push(list, Node::new(NodeKind::Boxed { body, width, align: Some(align), frame: false }))
 }
 
-pub fn break_align(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn break_align(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     if !p.env.in_table || !list.is_empty() {
         return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
     }
@@ -469,19 +469,19 @@ pub fn break_align(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) 
     push(list, Node::new(NodeKind::BreakAlign { kind, align }))
 }
 
-pub fn hbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn hbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let text = p.text_arg()?;
     list.extend(p.internal_math(&text, font_arg(args, 1))?);
     Ok(Flow::Continue)
 }
 
-pub fn fbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn fbox(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let text = p.text_arg()?;
     let body = p.internal_math(&text, None)?;
     push(list, Node::new(NodeKind::Boxed { body, width: None, align: None, frame: true }))
 }
 
-pub fn frame_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn frame_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let width = p.optional_length()?;
     let align = match p.optional_text()?.as_deref().map(str::trim) {
         Some("l") => Align::Left,
@@ -493,7 +493,7 @@ pub fn frame_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Fl
     push(list, with_atom(AtomKind::Ord, NodeKind::Boxed { body, width, align: width.map(|_| align), frame: true }))
 }
 
-pub fn make_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn make_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let width = p.optional_length()?;
     let align = match p.optional_text()?.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
         Some("l") => Some(Align::Left),
@@ -505,7 +505,7 @@ pub fn make_box(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flo
     push(list, Node::new(NodeKind::Boxed { body, width, align, frame: false }))
 }
 
-pub fn strut(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn strut(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(
         list,
         Node::new(NodeKind::Rule {
@@ -518,14 +518,14 @@ pub fn strut(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowin
     )
 }
 
-pub fn phantom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn phantom(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let body = Box::new(p.parse_arg()?);
     let vertical = num_arg(args, 0) == Some(1.0);
     let horizontal = num_arg(args, 1) == Some(1.0);
     push(list, with_atom(AtomKind::Ord, NodeKind::Phantom { body, keep_width: !vertical, keep_height: !horizontal }))
 }
 
-pub fn smash(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn smash(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let (height, depth) = match p.optional_text()?.as_deref().map(str::trim) {
         Some("b") => (false, true),
         Some("t") => (true, false),
@@ -535,12 +535,12 @@ pub fn smash(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowin
     push(list, with_atom(AtomKind::Ord, NodeKind::Smash { body, height, depth }))
 }
 
-pub fn lap(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn lap(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     let body = Box::new(p.parse_arg()?);
     push(list, with_atom(AtomKind::Ord, NodeKind::Lap { body, left: name == "llap" }))
 }
 
-pub fn raise_lower(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn raise_lower(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     let mut dy = p.dimen()?;
     if name == "lower" {
         dy.value = -dy.value;
@@ -549,7 +549,7 @@ pub fn raise_lower(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) 
     push(list, Node::new(NodeKind::Shift { body, dx: None, dy: Some(dy) }))
 }
 
-pub fn move_left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn move_left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     let mut dx = p.dimen()?;
     if name == "moveleft" {
         dx.value = -dx.value;
@@ -558,27 +558,27 @@ pub fn move_left_right(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Ar
     push(list, Node::new(NodeKind::Shift { body, dx: Some(dx), dy: None }))
 }
 
-pub fn hskip(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn hskip(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let width = p.dimen()?;
     push(list, Node::new(NodeKind::Space { width, no_break: bool_arg(args, 0) }))
 }
 
-pub fn nonscript(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn nonscript(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(list, Node::new(NodeKind::Nonscript))
 }
 
-pub fn rule(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn rule(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let (width, height, depth) = (p.dimen()?, p.dimen()?, p.dimen()?);
     push(list, Node::new(NodeKind::Rule { width, height, depth, raise: None, blank: str_arg(args, 0) == Some("blank") }))
 }
 
-pub fn latex_rule(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn latex_rule(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let raise = p.optional_length()?;
     let (width, height) = (p.dimen()?, p.dimen()?);
     push(list, Node::new(NodeKind::Rule { width, height, depth: Length::em(0.0), raise, blank: false }))
 }
 
-pub fn make_big(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn make_big(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let class = match args.first() {
         Some(Arg::Atom(class)) => *class,
         _ => AtomKind::Ord,
@@ -588,14 +588,14 @@ pub fn make_big(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> 
     push(list, with_atom(class, NodeKind::BigDelimiter { content, size }))
 }
 
-pub fn build_rel(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn build_rel(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let source = p.reader.read_up_to("over")?;
     let over = Some(Box::new(group(p.sub_parse(&source)?)));
     let base = Box::new(p.parse_arg()?);
     push(list, with_atom(AtomKind::Relation, NodeKind::UnderOver { base, under: None, over, scripts: false }))
 }
 
-pub fn not(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn not(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let mut node = p.parse_arg()?;
     match &mut node.kind {
         NodeKind::Operator { content, .. } | NodeKind::Identifier { content, .. } if NOT_REMAP.contains_key(content.as_ref()) => 
@@ -608,7 +608,7 @@ pub fn not(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing 
     push(list, node)
 }
 
-pub fn dots(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn dots(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let binary = |c: char| "+-=<>*:".contains(c) || ('\u{2190}'..='\u{22ff}').contains(&c);
     let centered = match p.peek()? {
         Some(Lexeme::Char(_, c)) => binary(c),
@@ -621,7 +621,7 @@ pub fn dots(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing
     push(list, operator(if centered { "\u{22ef}" } else { "\u{2026}" }, false))
 }
 
-pub fn matrix(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn matrix(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     if p.next()? != Some(Lexeme::Char(Code::GBegin, '{')) {
         return Err(p.error(ErrorKind::MissingArgument));
     }
@@ -654,11 +654,11 @@ pub fn matrix(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Fl
     push(list, node)
 }
 
-pub fn cr(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn cr(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     if p.env.in_table { Ok(Flow::Stop(Stop::Row(None))) } else { Err(p.error(ErrorKind::Misplaced("\\cr".into()))) }
 }
 
-pub fn cr_latex(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn cr_latex(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let mut gap = None;
     if !bool_arg(args, 0) {
         if p.reader.at_char('*') {
@@ -674,21 +674,21 @@ pub fn cr_latex(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> 
     push(list, Node::new(NodeKind::Break(LineBreak::Newline)))
 }
 
-pub fn hline(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn hline(p: &mut Parser, list: &mut Vec<Node>, name: &str, args: &[Arg]) -> Flowing {
     if !p.env.in_table || !list.is_empty() {
         return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
     }
     push(list, Node::new(NodeKind::HLine(if str_arg(args, 0) == Some("dashed") { Line::Dashed } else { Line::Solid })))
 }
 
-pub fn hfill(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn hfill(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     if !p.env.in_table {
         return Err(p.error(ErrorKind::Misplaced(format!("\\{name}"))));
     }
     push(list, Node::new(NodeKind::HFill))
 }
 
-pub fn new_column_type(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn new_column_type(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let name = p.text_arg()?;
     let count = p.optional_text()?.unwrap_or_else(|| "0".into());
     let template = p.text_arg()?;
@@ -701,7 +701,7 @@ pub fn new_column_type(p: &mut Parser, _: &mut Vec<Node>, _: &str, _: &[Arg]) ->
     Ok(Flow::Continue)
 }
 
-pub fn begin_end(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn begin_end(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) -> Flowing {
     let env = p.text_arg()?.trim().to_string();
     if env.contains('\\') {
         return Err(p.error(ErrorKind::InvalidEnvironment(env)));
@@ -714,14 +714,14 @@ pub fn begin_end(p: &mut Parser, list: &mut Vec<Node>, name: &str, _: &[Arg]) ->
     push(list, node)
 }
 
-pub fn equation(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
+pub(crate) fn equation(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
     let numbered = bool_arg(args, 0);
     let display = !matches!(args.get(1), Some(Arg::Bool(false)));
     let body = p.parse_env(name)?;
     Ok(Node::new(NodeKind::Equation { body, numbered, display }))
 }
 
-pub fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
+pub(crate) fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
     let valign = match p.optional_text()?.as_deref().map(str::trim) {
         Some("t") => Some(Align::Top),
         Some("b") => Some(Align::Bottom),
@@ -833,7 +833,7 @@ pub fn aligned_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, P
     p.table(table, Some(name))
 }
 
-pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
+pub(crate) fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, ParseError> {
     let columns = str_arg(args, 2)
         .unwrap_or("rcl")
         .chars()
@@ -861,7 +861,7 @@ pub fn eqn_array(p: &mut Parser, name: &str, args: &[Arg]) -> Result<Node, Parse
     p.table(table, Some(name))
 }
 
-pub fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Result<Node, ParseError> {
+pub(crate) fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Result<Node, ParseError> {
     let first = p.optional_length()?;
     let shift = p.optional_length()?;
     let last = p.optional_length()?;
@@ -886,11 +886,11 @@ pub fn indent_align(p: &mut Parser, name: &str, _: &[Arg]) -> Result<Node, Parse
     Ok(Node::new(NodeKind::IndentAlign { body, first, shift: shift.or(first), last, align }))
 }
 
-pub fn handle_no_tag(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn handle_no_tag(_: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     push(list, Node::new(NodeKind::NoTag))
 }
 
-pub fn handle_label(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn handle_label(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let label = p.text_arg()?;
     if label.is_empty() {
         return Ok(Flow::Continue);
@@ -898,24 +898,24 @@ pub fn handle_label(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) ->
     push(list, Node::new(NodeKind::Label(label)))
 }
 
-pub fn handle_ref(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn handle_ref(p: &mut Parser, list: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let label = p.text_arg()?;
     push(list, Node::new(NodeKind::Ref { label, eq: bool_arg(args, 0) }))
 }
 
-pub fn macro_template(p: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
+pub(crate) fn macro_template(p: &mut Parser, _: &mut Vec<Node>, _: &str, args: &[Arg]) -> Flowing {
     let template = str_arg(args, 0).unwrap_or_default();
     let count = num_arg(args, 1).unwrap_or(0.0) as usize;
     p.reader.insert_macro(template, count, str_arg(args, 2), p.pos)?;
     Ok(Flow::Continue)
 }
 
-pub fn math_choice(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn math_choice(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let choices = [p.parse_arg()?, p.parse_arg()?, p.parse_arg()?, p.parse_arg()?];
     push(list, Node::new(NodeKind::Choice(Box::new(choices))))
 }
 
-pub fn mml_token(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
+pub(crate) fn mml_token(p: &mut Parser, list: &mut Vec<Node>, _: &str, _: &[Arg]) -> Flowing {
     let tag = p.text_arg()?.trim().to_string();
     let attr_text = p.optional_text()?.unwrap_or_default();
     let text = p.text_arg()?;

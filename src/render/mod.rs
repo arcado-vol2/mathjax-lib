@@ -1,9 +1,13 @@
-pub mod font;
+#[cfg(any(feature = "mathml", feature = "custom"))]
+pub(crate) mod font;
+#[cfg(any(feature = "mathml", feature = "custom"))]
 mod fonts;
-pub mod mathml;
+#[cfg(feature = "mathml")]
+pub(crate) mod mathml;
+#[cfg(feature = "mathml")]
 mod opdict;
 
-use crate::{MathStyle, node::Node};
+use crate::Formula;
 
 /// Rendered formula; sizes are in em of the font size the formula is shown at.
 #[derive(Debug)]
@@ -29,27 +33,8 @@ impl From<std::fmt::Error> for RenderError {
     }
 }
 
-/// Box of a laid out node in em of the formula's font size.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct BoxSize {
-    pub width: f32,
-    pub height: f32,
-    pub depth: f32,
-    pub italic: f32,
-}
-
-/// Layout state inherited by children: TeX style, font size relative to the formula and cramped style.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Ctx {
-    pub style: MathStyle,
-    pub size: f32,
-    pub cramped: bool,
-}
-
 pub trait Render {
     type Output;
 
-    fn render(&self, nodes: &[Node]) -> Result<Rendered<Self::Output>, RenderError>;
-
-    fn write(&self, node: &Node, out: &mut Self::Output, ctx: Ctx) -> Result<BoxSize, RenderError>;
+    fn render(&self, formula: &Formula) -> Result<Rendered<Self::Output>, RenderError>;
 }
