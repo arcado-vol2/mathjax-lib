@@ -76,7 +76,7 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 /// A parsed formula, ready to be passed to a [`Render`] implementation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(not(any(feature = "custom", feature = "mathml")), allow(dead_code))]
 pub struct Formula(pub(crate) Vec<node::Node>);
 
