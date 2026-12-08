@@ -17,6 +17,7 @@ const FRAME_SPACING: (f32, f32) = (0.4, 0.2155);
 const NULL_DELIMITER: f32 = 0.12;
 const TAG_GAP: f32 = 2.0;
 const LINE_GAP: f32 = 0.25;
+const MULTLINE_INDENT: f32 = 1.0;
 const FALLBACK: Glyph = Glyph { advance: 0.5, ascent: 0.7, descent: 0.0, italic: 0.0, top_accent: None };
 const SPACING: [[i8; 8]; 8] = [
     [0, 1, -2, -3, 0, 0, 0, -1],
@@ -65,7 +66,7 @@ pub struct MathML<'f> {
     display: bool,
     font: &'f dyn MathFont,
     counter: Cell<u32>,
-    labels: RefCell<HashMap<String, u32>>,
+    labels: RefCell<HashMap<String, String>>,
     missing: RefCell<Vec<char>>,
 }
 
@@ -279,6 +280,8 @@ fn class_of(node: &Node) -> Option<AtomKind> {
         | NodeKind::Break(_)
         | NodeKind::Label(_)
         | NodeKind::NoTag
+        | NodeKind::Tag { .. }
+        | NodeKind::Shove(_)
         | NodeKind::Nonscript
         | NodeKind::HFill
         | NodeKind::HLine(_)
@@ -290,7 +293,9 @@ fn class_of(node: &Node) -> Option<AtomKind> {
         NodeKind::Fenced { .. } | NodeKind::Frac { open: Some(_), .. } | NodeKind::Frac { close: Some(_), .. } => {
             Some(AtomKind::Inner)
         }
-        NodeKind::Script { base, .. } | NodeKind::UnderOver { base, .. } => class_of(base).or(Some(AtomKind::Ord)),
+        NodeKind::Script { base, .. } | NodeKind::Multiscripts { base, .. } | NodeKind::UnderOver { base, .. } => {
+            class_of(base).or(Some(AtomKind::Ord))
+        }
         _ => Some(AtomKind::Ord),
     }
 }
@@ -378,41 +383,79 @@ fn is_movable(node: &Node) -> bool {
     }
 }
 
-fn marks(nodes: &[Node]) -> (bool, Vec<String>) {
-    nodes.iter().fold((false, Vec::new()), |(mut notag, mut labels), n| {
-        match &n.kind {
-            NodeKind::NoTag => notag = true,
-            NodeKind::Label(l) => labels.push(l.clone()),
-            NodeKind::Row(v) | NodeKind::Style { body: v, .. } | NodeKind::Size { body: v, .. } => {
-                let (t, l) = marks(v);
-                notag |= t;
-                labels.extend(l);
-            }
-            _ => {}
+/// Tagging commands found in one equation or table row.
+#[derive(Debug, Default)]
+struct Marks {
+    notag: bool,
+    labels: Vec<String>,
+    /// Text of `\tag` and whether it is starred.
+    tag: Option<(String, bool)>,
+}
+
+impl Marks {
+    fn merge(mut self, other: Marks) -> Self {
+        self.notag |= other.notag;
+        self.labels.extend(other.labels);
+        self.tag = self.tag.or(other.tag);
+        self
+    }
+
+    /// The equation number and whether it is shown as is: the `\tag` text, or the next number when `numbered`.
+    fn number(&self, numbered: bool, next: impl FnOnce() -> u32) -> Option<(String, bool)> {
+        match &self.tag {
+            Some(tag) => Some(tag.clone()),
+            None => (numbered && !self.notag).then(|| (next().to_string(), false)),
         }
-        (notag, labels)
+    }
+}
+
+fn number_text((text, star): &(String, bool)) -> String {
+    if *star { text.clone() } else { format!("({text})") }
+}
+
+fn marks(nodes: &[Node]) -> Marks {
+    nodes.iter().fold(Marks::default(), |m, n| match &n.kind {
+        NodeKind::NoTag => Marks { notag: true, ..m },
+        NodeKind::Label(l) => m.merge(Marks { labels: vec![l.clone()], ..Marks::default() }),
+        NodeKind::Tag { text, star } => m.merge(Marks { tag: Some((text.clone(), *star)), ..Marks::default() }),
+        NodeKind::Row(v) | NodeKind::Style { body: v, .. } | NodeKind::Size { body: v, .. } => m.merge(marks(v)),
+        _ => m,
     })
 }
 
-fn collect_labels(nodes: &[Node], n: &mut u32, map: &mut HashMap<String, u32>) {
+/// Marks of each row; `multline` gets one number for all rows, on its last row (first with the tag on the left).
+fn table_marks(t: &Table) -> Vec<Marks> {
+    let mut rows: Vec<Marks> = t.rows.iter().map(|row| marks(row)).collect();
+    if t.multline && !rows.is_empty() {
+        let all = rows.drain(..).fold(Marks::default(), Marks::merge);
+        rows = t.rows.iter().map(|_| Marks { notag: true, ..Marks::default() }).collect();
+        let i = if t.tag_left { 0 } else { rows.len() - 1 };
+        rows[i] = all;
+    }
+    rows
+}
+
+fn add_labels(m: Marks, numbered: bool, n: &mut u32, map: &mut HashMap<String, String>) {
+    let next = || {
+        *n += 1;
+        *n
+    };
+    if let Some((text, _)) = m.number(numbered, next) {
+        m.labels.into_iter().for_each(|l| _ = map.entry(l).or_insert_with(|| text.clone()));
+    }
+}
+
+fn collect_labels(nodes: &[Node], n: &mut u32, map: &mut HashMap<String, String>) {
     for node in nodes {
         match &node.kind {
             NodeKind::Table(t) => {
-                for row in &t.rows {
-                    let (notag, labels) = marks(row);
-                    if t.numbered && !notag {
-                        *n += 1;
-                        labels.into_iter().for_each(|l| _ = map.entry(l).or_insert(*n));
-                    }
+                for (row, m) in t.rows.iter().zip(table_marks(t)) {
+                    add_labels(m, t.numbered, n, map);
                     collect_labels(row, n, map);
                 }
             }
             NodeKind::Equation { body, numbered, .. } => {
-                let (notag, labels) = marks(body);
-                if *numbered && !notag {
-                    *n += 1;
-                    labels.into_iter().for_each(|l| _ = map.entry(l).or_insert(*n));
-                }
+                add_labels(marks(body), *numbered, n, map);
                 collect_labels(body, n, map);
             }
             NodeKind::Row(v)
@@ -426,6 +469,7 @@ fn collect_labels(nodes: &[Node], n: &mut u32, map: &mut HashMap<String, u32>) {
             NodeKind::Choice(c) => collect_labels(&c[..], n, map),
             NodeKind::Root { radicand: b, .. }
             | NodeKind::Script { base: b, .. }
+            | NodeKind::Multiscripts { base: b, .. }
             | NodeKind::UnderOver { base: b, .. }
             | NodeKind::Accent { base: b, .. }
             | NodeKind::Not(b)
@@ -490,7 +534,7 @@ impl MathML<'_> {
                 }
                 space_box(w * s)
             }
-            NodeKind::Frac { numerator, denominator, thickness, open, close } => {
+            NodeKind::Frac { numerator, denominator, thickness, open, close, align } => {
                 let display = ctx.style == MathStyle::Display;
                 let delim = if display { 1.45 } else { 0.85 } * P_HEIGHT;
                 out.push_str("<mrow>");
@@ -503,8 +547,19 @@ impl MathML<'_> {
                     None => out.push_str("<mfrac style=\"padding-inline:0\">"),
                 }
                 let inc = if display { 0 } else { 1 };
-                let num = self.sub(numerator, out, ctx, inc, false)?;
-                let den = self.sub(denominator, out, ctx, inc, true)?;
+                let (mut num_ml, mut den_ml) = (String::new(), String::new());
+                let num = self.sub(numerator, &mut num_ml, ctx, inc, false)?;
+                let den = self.sub(denominator, &mut den_ml, ctx, inc, true)?;
+                if let Some(align) = align {
+                    let size = self.child_ctx(ctx, inc, false).0.size;
+                    let w = num.width.max(den.width);
+                    for (ml, b) in [(&mut num_ml, num), (&mut den_ml, den)] {
+                        let l = if *align == Align::Right { w - b.width } else { 0.0 };
+                        *ml = format!("<mpadded width=\"{}\" lspace=\"{}\">{ml}</mpadded>", em(w / size), em(l / size));
+                    }
+                }
+                out.push_str(&num_ml);
+                out.push_str(&den_ml);
                 out.push_str("</mfrac>");
                 match close {
                     Some(c) => out.push_str(&sized_mo_to_ml(c, delim)),
@@ -607,6 +662,9 @@ impl MathML<'_> {
                 }
             }
             NodeKind::Script { base, sub, sup } => self.write_scripts(base, sub.as_deref(), sup.as_deref(), out, ctx)?,
+            NodeKind::Multiscripts { base, pre_sub, pre_sup, post_sub, post_sup } => {
+                self.write_multiscripts(base, [pre_sub.as_deref(), pre_sup.as_deref()], [post_sub.as_deref(), post_sup.as_deref()], out, ctx)?
+            }
             NodeKind::UnderOver { base, under, over, .. } => {
                 if ctx.style != MathStyle::Display && is_movable(base) {
                     self.write_scripts(base, under.as_deref(), over.as_deref(), out, ctx)?
@@ -765,15 +823,15 @@ impl MathML<'_> {
             NodeKind::Table(table) => self.write_table(table, out, ctx)?,
             NodeKind::Equation { body, numbered, display } => {
                 let c = self.restyle(ctx, if *display { MathStyle::Display } else { MathStyle::Text });
-                let (notag, labels) = marks(body);
-                let number = (*numbered && !notag).then(|| self.next_number());
+                let m = marks(body);
+                let number = m.number(*numbered, || self.next_number());
                 write!(out, "<mstyle displaystyle=\"{display}\" scriptlevel=\"0\">")?;
                 let lines = split_lines(body);
                 let b = if lines.len() > 1 { self.write_lines(&lines, &[Align::Center], [None; 3], out, c)? } else { self.write_list(body, out, c, None, None)? };
                 let b = match number {
                     Some(n) => {
-                        let text = format!("({n})");
-                        let id = labels.first().map_or(String::new(), |l| format!(" id=\"mjx-eqn:{}\"", escape_to_ml(l)));
+                        let text = number_text(&n);
+                        let id = m.labels.first().map_or(String::new(), |l| format!(" id=\"mjx-eqn:{}\"", escape_to_ml(l)));
                         write!(out, "<mspace width=\"{}\"></mspace><mtext{id}>{text}</mtext>", em(TAG_GAP))?;
                         combine(&[(b, false), (space_box(TAG_GAP * c.size), false), (self.text_box(&text, c), false)])
                     }
@@ -797,9 +855,8 @@ impl MathML<'_> {
                     combine(&[(space_box(indent * s), false), (b, false)])
                 }
             }
-            NodeKind::HLine(_) | NodeKind::HFill | NodeKind::Break(_) | NodeKind::BreakAlign { .. } | NodeKind::Nonscript | NodeKind::Label(_) | NodeKind::NoTag => {
-                BoxSize::default()
-            }
+            NodeKind::HLine(_) | NodeKind::HFill | NodeKind::Break(_) | NodeKind::BreakAlign { .. } | NodeKind::Nonscript | NodeKind::Label(_) | NodeKind::NoTag
+            | NodeKind::Tag { .. } | NodeKind::Shove(_) => BoxSize::default(),
             NodeKind::Ref { label, eq } => {
                 let text = match (self.labels.borrow().get(label), eq) {
                     (Some(n), true) => format!("({n})"),
@@ -1098,6 +1155,21 @@ impl MathML<'_> {
         write!(out, "</{tag}>")?;
         let k = |c| self.k(c, ctx);
         let large = is_large(base);
+        let (v, u) = self.script_shifts(b, sb, pb, ctx);
+        let sas = k(K::SpaceAfterScript);
+        let sub_w = sb.map_or(0.0, |s| b.width - if large { b.italic } else { 0.0 } + s.width + sas);
+        let sup_w = pb.map_or(0.0, |p| b.width + if large { 0.0 } else { b.italic } + p.width + sas);
+        Ok(BoxSize {
+            width: sub_w.max(sup_w),
+            height: b.height.max(pb.map_or(f32::MIN, |p| p.height + u)).max(sb.map_or(f32::MIN, |s| s.height - v)),
+            depth: b.depth.max(sb.map_or(f32::MIN, |s| s.depth + v)).max(pb.map_or(f32::MIN, |p| p.depth - u)),
+            italic: 0.0,
+        })
+    }
+
+    /// Subscript shift down and superscript shift up for a base box.
+    fn script_shifts(&self, b: BoxSize, sb: Option<BoxSize>, pb: Option<BoxSize>, ctx: Ctx) -> (f32, f32) {
+        let k = |c| self.k(c, ctx);
         let mut v = sb.map_or(0.0, |s| k(K::SubscriptShiftDown).max(s.height - k(K::SubscriptTopMax)).max(k(K::SubscriptBaselineDropMin) + b.depth));
         let up = if ctx.cramped { K::SuperscriptShiftUpCramped } else { K::SuperscriptShiftUp };
         let mut u = pb.map_or(0.0, |p| k(up).max(k(K::SuperscriptBottomMin) + p.depth).max(b.height - k(K::SuperscriptBaselineDropMax)));
@@ -1115,15 +1187,37 @@ impl MathML<'_> {
                 }
             }
         }
-        let sas = k(K::SpaceAfterScript);
-        let sub_w = sb.map_or(0.0, |s| b.width - if large { b.italic } else { 0.0 } + s.width + sas);
-        let sup_w = pb.map_or(0.0, |p| b.width + if large { 0.0 } else { b.italic } + p.width + sas);
-        Ok(BoxSize {
-            width: sub_w.max(sup_w),
-            height: b.height.max(pb.map_or(f32::MIN, |p| p.height + u)).max(sb.map_or(f32::MIN, |s| s.height - v)),
-            depth: b.depth.max(sb.map_or(f32::MIN, |s| s.depth + v)).max(pb.map_or(f32::MIN, |p| p.depth - u)),
-            italic: 0.0,
-        })
+        (v, u)
+    }
+
+    fn write_multiscripts(&self, base: &Node, pre: [Option<&Node>; 2], post: [Option<&Node>; 2], out: &mut String, ctx: Ctx) -> Result<BoxSize, RenderError> {
+        out.push_str("<mmultiscripts>");
+        let b = self.write(base, out, ctx)?;
+        let pair = |[sub, sup]: [Option<&Node>; 2], out: &mut String| -> Result<[Option<BoxSize>; 2], RenderError> {
+            let mut script = |n: Option<&Node>, cramped| match n {
+                Some(n) => self.sub(n, out, ctx, 1, cramped).map(Some),
+                None => {
+                    out.push_str("<none></none>");
+                    Ok(None)
+                }
+            };
+            Ok([script(sub, true)?, script(sup, false)?])
+        };
+        let post = pair(post, out)?;
+        out.push_str("<mprescripts></mprescripts>");
+        let pre = pair(pre, out)?;
+        out.push_str("</mmultiscripts>");
+        let sas = self.k(K::SpaceAfterScript, ctx);
+        let (mut width, mut height, mut depth) = (b.width, b.height, b.depth);
+        for [sb, pb] in [pre, post] {
+            let (v, u) = self.script_shifts(b, sb, pb, ctx);
+            if sb.is_some() || pb.is_some() {
+                width += sb.map_or(0.0, |s| s.width).max(pb.map_or(0.0, |p| p.width)) + sas;
+            }
+            height = height.max(pb.map_or(f32::MIN, |p| p.height + u)).max(sb.map_or(f32::MIN, |s| s.height - v));
+            depth = depth.max(sb.map_or(f32::MIN, |s| s.depth + v)).max(pb.map_or(f32::MIN, |p| p.depth - u));
+        }
+        Ok(BoxSize { width, height, depth, italic: 0.0 })
     }
 
     fn write_limits(&self, base: &Node, under: Option<&Node>, over: Option<&Node>, accent: bool, out: &mut String, ctx: Ctx) -> Result<BoxSize, RenderError> {
@@ -1242,22 +1336,25 @@ impl MathML<'_> {
         let cctx = Ctx { style: if table.display { MathStyle::Display } else { MathStyle::Text }, ..ctx };
         let s = ctx.size;
         let frame_css = lines_to_css([frame[0], frame[1], bottom, frame[3]]);
-        let frame_attr = if frame_css.is_empty() { String::new() } else { format!(" style=\"{frame_css}\"") };
+        let width_css = if table.full_width { "width:100%;" } else { "" };
+        let frame_attr = if frame_css.is_empty() && width_css.is_empty() { String::new() } else { format!(" style=\"{width_css}{frame_css}\"") };
         let mut body = format!("<mtable displaystyle=\"{}\"{frame_attr}>", table.display);
-        let mut col_w = vec![0f32; ncols + table.numbered as usize];
+        let row_marks = table_marks(table);
+        let tagged = table.numbered || row_marks.iter().any(|m| m.tag.is_some());
+        let indent = if table.multline { MULTLINE_INDENT } else { 0.0 };
+        let mut col_w = vec![0f32; ncols + tagged as usize];
         let mut row_metrics: Vec<(f32, f32)> = Vec::new();
         let mut table_valign: Vec<Align> = Vec::new();
-        for (r, row) in rows.iter().enumerate() {
-            let (notag, labels) = marks(row);
-            let number = (table.numbered && !notag).then(|| self.next_number());
+        for ((r, row), m) in rows.iter().enumerate().zip(row_marks) {
+            let number = m.number(table.numbered, || self.next_number());
             let pt = if r == 0 { if has(frame[0]) { FRAME_SPACING.1 } else { 0.0 } } else { row_gap(r - 1) / 2.0 };
             let pb = if r == last_row { if has(bottom) { FRAME_SPACING.1 } else { 0.0 } } else { row_gap(r) / 2.0 };
             let mut cells: Vec<(BoxSize, bool)> = Vec::new();
             let mut row_valign: Vec<Align> = Vec::new();
             let mut tag = String::new();
-            if table.numbered {
-                let text = number.map_or(String::new(), |n| format!("({n})"));
-                let id = labels.first().filter(|_| number.is_some()).map_or(String::new(), |l| format!(" id=\"mjx-eqn:{}\"", escape_to_ml(l)));
+            if tagged {
+                let text = number.as_ref().map_or(String::new(), number_text);
+                let id = m.labels.first().filter(|_| number.is_some()).map_or(String::new(), |l| format!(" id=\"mjx-eqn:{}\"", escape_to_ml(l)));
                 let (pr, pl, a) = if table.tag_left { (TAG_GAP, 0.0, "left") } else { (0.0, TAG_GAP, "right") };
                 write!(tag, "<mtd{id} style=\"text-align:{a};padding:{} {} {} {}\"><mtext>{text}</mtext></mtd>", em(pt), em(pr), em(pb), em(pl))?;
                 let b = self.text_box(&text, cctx);
@@ -1285,17 +1382,27 @@ impl MathML<'_> {
                         }
                     }
                 }
-                let content: Vec<&Node> = items.iter().filter(|n| !matches!(n.kind, NodeKind::BreakAlign { .. })).collect();
+                let content: Vec<&Node> = items.iter().filter(|n| !matches!(n.kind, NodeKind::BreakAlign { .. } | NodeKind::Shove(_))).collect();
                 let fill = |n: Option<&&Node>| n.is_some_and(|n| matches!(n.kind, NodeKind::HFill));
+                let shove = items.iter().find_map(|n| match n.kind {
+                    NodeKind::Shove(align) => Some(align),
+                    _ => None,
+                });
+                let multline = match r {
+                    _ if !table.multline => None,
+                    0 => Some(Align::Left),
+                    r if r == last_row => Some(Align::Right),
+                    _ => None,
+                };
                 let align = match (fill(content.first()), fill(content.last())) {
                     (true, true) => "center",
                     (true, false) => "right",
                     (false, true) => "left",
-                    _ => table.columns.get(c).map_or("center", |col| align_to_ml(&col.align)),
+                    _ => shove.or(multline).or(table.columns.get(c).map(|col| col.align)).map_or("center", |a| align_to_ml(&a)),
                 };
                 let valign = cell_valign.or(row_valign.get(c).copied()).or(table_valign.get(r).copied());
-                let pl = if c == 0 { if has(frame[3]) { FRAME_SPACING.0 } else { 0.0 } } else { col_gap(c - 1) / 2.0 };
-                let pr = if c + 1 == ncols { if has(frame[1]) { FRAME_SPACING.0 } else { 0.0 } } else { col_gap(c) / 2.0 };
+                let pl = if c == 0 { indent + if has(frame[3]) { FRAME_SPACING.0 } else { 0.0 } } else { col_gap(c - 1) / 2.0 };
+                let pr = if c + 1 == ncols { indent + if has(frame[1]) { FRAME_SPACING.0 } else { 0.0 } } else { col_gap(c) / 2.0 };
                 let lines = [
                     Line::None,
                     if c + 1 < ncols { table.column_lines.get(c).copied().unwrap_or(Line::None) } else { Line::None },
@@ -1308,7 +1415,7 @@ impl MathML<'_> {
                 write!(body, "<mtd style=\"text-align:{align};padding:{} {} {} {};{}{wcss}{va}\">", em(pt), em(pr), em(pb), em(pl), lines_to_css(lines))?;
                 let b = self.write_list(items, &mut body, cctx, None, None)?;
                 body.push_str("</mtd>");
-                let i = c + (table.numbered && table.tag_left) as usize;
+                let i = c + (tagged && table.tag_left) as usize;
                 col_w[i] = col_w[i].max(b.width.max(width.unwrap_or(0.0) * s) + (pl + pr) * s);
                 cells.push((b, valign.is_none()));
             }
@@ -1365,7 +1472,8 @@ impl Render for MathML<'_> {
     type Output = String;
 
     fn render(&self, formula: &Formula) -> Result<Rendered<Self::Output>, RenderError> {
-        let nodes = formula.0.as_slice();
+        let tagged = [Node::new(NodeKind::Equation { body: formula.0.clone(), numbered: false, display: self.display })];
+        let nodes = if marks(&formula.0).tag.is_some() { &tagged[..] } else { formula.0.as_slice() };
         self.counter.set(0);
         self.missing.borrow_mut().clear();
         let mut labels = HashMap::new();
@@ -1396,7 +1504,11 @@ impl Render for MathML<'_> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::{STIX_TWO_MATH, parse};
+    use crate::{Formula, ParseError, Parser, STIX_TWO_MATH};
+
+    fn parse(tex: &str) -> Result<Formula, ParseError> {
+        Parser::default().parse(tex)
+    }
 
     fn render(tex: &str) -> Rendered<String> {
         let nodes = parse(tex).unwrap_or_else(|e| panic!("{tex}: {e}"));
@@ -1450,7 +1562,7 @@ mod test {
 
     #[test]
     fn every_handler_renders() {
-        for name in crate::base_map::MACROS.keys().chain(crate::base_map::SYMBOLS.keys()) {
+        for name in crate::packages::base::MACROS.keys().chain(crate::packages::base::SYMBOLS.keys()) {
             for tex in [format!("\\{name}"), format!("x\\{name}{{a}}{{b}}"), format!("\\matrix{{\\{name}{{a}} & b \\cr c}}")] {
                 let Ok(nodes) = parse(&tex) else { continue };
                 for renderer in [MathML::new(), MathML::inline()] {
@@ -1460,12 +1572,55 @@ mod test {
                 }
             }
         }
-        for env in crate::base_map::ENVIRONMENTS.keys() {
+        for env in crate::packages::base::ENVIRONMENTS.keys() {
             let tex = format!("\\begin{{{env}}}[t]{{cc}}a&b\\\\c\\end{{{env}}}");
             if let Ok(nodes) = parse(&tex) {
                 assert!(balanced(&MathML::new().render(&nodes).unwrap().data), "{tex}");
             }
         }
+    }
+
+    #[test]
+    fn every_ams_handler_renders() {
+        let parser = Parser::new(&[crate::Package::Ams]);
+        let tables = &crate::packages::ams::TABLES;
+        for name in tables.macros.keys().chain(tables.symbols.keys()) {
+            for tex in [format!("\\{name}"), format!("x\\{name}{{a}}{{b}}"), format!("\\{name}{{_1^2}}{{_3}}{{a}}{{b}}"), format!("\\{name}{{(}}{{)}}{{0}}{{1}}{{a}}{{b}}")] {
+                let Ok(nodes) = parser.parse(&tex) else { continue };
+                for renderer in [MathML::new(), MathML::inline()] {
+                    let r = renderer.render(&nodes).unwrap();
+                    assert!(balanced(&r.data), "{tex}: {}", r.data);
+                    assert!(r.width.is_finite() && r.height.is_finite() && r.depth.is_finite(), "{tex}");
+                }
+            }
+        }
+        for env in tables.environments.keys() {
+            for tex in [
+                format!("\\begin{{{env}}}a&b\\\\c&d\\tag{{x}}\\end{{{env}}}"),
+                format!("\\begin{{{env}}}{{2}}a&b\\\\c\\end{{{env}}}"),
+                format!("\\begin{{{env}}}a\\\\\\shoveright b\\\\c\\end{{{env}}}"),
+            ] {
+                if let Ok(nodes) = parser.parse(&tex) {
+                    let r = MathML::new().render(&nodes).unwrap();
+                    assert!(balanced(&r.data), "{tex}: {}", r.data);
+                    assert!(r.width.is_finite() && r.height.is_finite(), "{tex}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ams_output() {
+        let parser = Parser::new(&[crate::Package::Ams]);
+        let ml = |tex: &str| MathML::new().render(&parser.parse(tex).unwrap()).unwrap().data;
+        assert!(ml(r"\sideset{_1}{^2}\sum").contains("<mprescripts></mprescripts>"));
+        assert!(ml(r"\cfrac[r]{1}{xxx}").contains("lspace="));
+        let out = ml(r"\begin{align}a&=b\tag{A}\\c&=d\label{e}\end{align}\eqref{e}");
+        assert!(out.contains("<mtext>(A)</mtext>") && out.contains("<mtext>(1)</mtext>"), "{out}");
+        assert!(ml(r"x\tag*{T}").contains("<mtext>T</mtext>"));
+        let out = ml(r"\begin{multline}a\\b\\c\end{multline}");
+        assert!(out.contains("width:100%") && out.contains("text-align:left") && out.contains("text-align:right"), "{out}");
+        assert_eq!(out.matches("<mtext>(1)</mtext>").count(), 1, "{out}");
     }
 
     #[test]

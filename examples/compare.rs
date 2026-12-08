@@ -1,7 +1,7 @@
 //! Writes `_sandbox/compare.html`: every formula with the size the renderer reports and what the browser measures.
 //! Run with `cargo run --example compare`, then open the page in each browser.
 
-use mathjax_lib::{MathML, Render, STIX_TWO_MATH, font_face_css, parse};
+use mathjax_lib::{MathML, Package, Parser, Render, STIX_TWO_MATH, font_face_css};
 use std::fmt::Write;
 
 const FORMULAS: &[(&str, bool)] = &[
@@ -57,13 +57,20 @@ const FORMULAS: &[(&str, bool)] = &[
     ("\\mathop{\\rm lim}\\limits_{n}x_n\\quad\\sin x\\cos y\\quad\\log_2 n\\quad x\\bmod y\\quad\\pmod{n}", false),
     ("\\matrix{\\breakAlign{c}{t}a&\\frac{1}{2}}", false),
     ("\\ref{e1}, \\ref{em}, \\ref{none}", false),
+    ("\\theta = \\operatorname{arctg}\\frac{a}{b}\\quad\\operatorname*{argmax}_x f(x)", false),
+    ("\\binom{n}{k}\\quad\\dfrac{1}{2}\\quad\\cfrac[l]{1}{1+\\cfrac{1}{x}}", false),
+    ("A\\xrightarrow[below]{above}B\\quad\\sideset{_1^2}{_3^4}\\sum_{k}", false),
+    ("\\begin{align}a&=b\\\\c&=d\\tag{*}\\end{align}", false),
+    ("\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}\\begin{cases}1&x>0\\\\0&x\\le0\\end{cases}", false),
+    ("\\begin{multline}a+b\\\\\\shoveleft{c}+d\\\\e+f\\end{multline}", false),
 ];
 
 fn main() {
     let mut rows = String::new();
+    let parser = Parser::new(&[Package::Ams]);
     for (i, (tex, inline)) in FORMULAS.iter().enumerate() {
         let renderer = if *inline { MathML::inline() } else { MathML::new() };
-        let cells = match parse(tex) {
+        let cells = match parser.parse(tex) {
             Ok(nodes) => match renderer.render(&nodes) {
                 Ok(r) => {
                     let missing: String = r.missing.iter().map(|c| format!("U+{:04X} ", *c as u32)).collect();

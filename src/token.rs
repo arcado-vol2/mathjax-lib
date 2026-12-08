@@ -470,7 +470,7 @@ impl Reader {
         Ok(toks_to_string(&toks))
     }
 
-    fn read_macro_name(&mut self) -> Result<String, TokenizationError> {
+    pub(crate) fn read_macro_name(&mut self) -> Result<String, TokenizationError> {
         self.skip_whitespace();
         let raw_pos = self.raw_pos();
         let toks = self.read_group()?;
@@ -577,6 +577,13 @@ impl Reader {
             *first = Param::Optional(with_pos(default));
         }
         self.expand(self.pos, &mac, raw_pos)
+    }
+
+    /// Defines `\name` as a macro without parameters.
+    pub(crate) fn define_macro(&mut self, name: String, body: &str, raw_pos: usize) {
+        let mut body = tokenize(body);
+        body.iter_mut().for_each(|tok| tok.raw_pos = raw_pos);
+        self.macros.insert(name, Binding::Macro(Macro { prefix: Vec::new(), params: Vec::new(), body }));
     }
 
     /// Reads the prefix and arguments of `mac` and splices the substituted body over the

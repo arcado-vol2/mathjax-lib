@@ -1,13 +1,15 @@
-#[path = "BaseMapSyntax.rs"]
-mod base_map;
 mod handlers;
 #[cfg_attr(not(feature = "custom"), allow(dead_code))]
 mod node;
+mod packages;
 mod parser;
 mod render;
 mod token;
 
 use core::fmt;
+use std::rc::Rc;
+
+pub use packages::Package;
 
 pub use render::{Render, RenderError, Rendered};
 pub use token::TokenizationErrorKind;
@@ -53,6 +55,13 @@ pub enum ErrorKind {
     BadColumn(String),
     NotMathMLToken(String),
     InvalidMathMLAttr(String),
+    PositiveIntegerArg(String),
+    BadMathStyle(String),
+    IllegalAlign(String),
+    MultipleCommand(String),
+    /// A command and the only environment it is allowed in.
+    CommandOnlyAllowedInEnv(String, String),
+    CommandAtBeginningOfLine(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,15 +122,55 @@ impl From<Formula> for Vec<node::Node> {
     }
 }
 
-/// Parses MathJax base TeX into a [`Formula`].
-pub fn parse(source: &str) -> Result<Formula, ParseError> {
-    parser::Parser::new(source).parse_all().map(Formula)
+/// TeX parser with a set of MathJax packages; `base` is always included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parser {
+    packages: Vec<Package>,
+}
+
+impl Default for Parser {
+    fn default() -> Self {
+        Self { packages: vec![Package::Base] }
+    }
+}
+
+impl Parser {
+    /// Packages added later take precedence over earlier ones, as in MathJax.
+    ///
+    /// # Panics
+    /// If a package is not implemented yet.
+    pub fn new(packages: &[Package]) -> Self {
+        packages.iter().fold(Self::default(), |parser, &pkg| parser.with_pkg(pkg))
+    }
+
+    /// # Panics
+    /// If the package is not implemented yet.
+    pub fn with_pkg(mut self, pkg: Package) -> Self {
+        pkg.tables();
+        if !self.packages.contains(&pkg) {
+            self.packages.push(pkg);
+        }
+        self
+    }
+
+    pub fn packages(&self) -> &[Package] {
+        &self.packages
+    }
+
+    pub fn parse(&self, source: &str) -> Result<Formula, ParseError> {
+        let tables: Rc<[_]> = self.packages.iter().map(|pkg| pkg.tables()).collect();
+        parser::TexParser::new(source, tables).parse_all().map(Formula)
+    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::node::*;
+
+    fn parse(inp: &str) -> Result<Formula, ParseError> {
+        Parser::default().parse(inp)
+    }
 
     fn parse_ok(inp: &str) -> Vec<Node> {
         parse(inp).unwrap_or_else(|e| panic!("{inp}: {e}")).0
@@ -432,25 +481,143 @@ mod test {
                 format!("\\{name}("),
             ]
         };
-        for name in base_map::MACROS.keys().chain(base_map::SYMBOLS.keys()) {
-            for inp in inputs(name) {
-                let _ = parse(&inp);
+        for (parser, tables) in [(Parser::default(), &packages::base::TABLES), (Parser::new(&[Package::Ams]), &packages::ams::TABLES)] {
+            for name in tables.macros.keys().chain(tables.symbols.keys()) {
+                for inp in inputs(name) {
+                    let _ = parser.parse(&inp);
+                }
+            }
+            for c in tables.special.keys() {
+                for inp in [c.to_string(), format!("x{c}y"), format!("{{{c}}}")] {
+                    let _ = parser.parse(&inp);
+                }
+            }
+            for env in tables.environments.keys() {
+                for inp in [
+                    format!("\\begin{{{env}}}{{c}}a\\end{{{env}}}"),
+                    format!("\\begin{{{env}}}[t]{{cc}}a&b\\\\c\\end{{{env}}}"),
+                    format!("\\begin{{{env}}}{{l}}a"),
+                ] {
+                    let _ = parser.parse(&inp);
+                }
             }
         }
-        for c in base_map::SPECIAL.keys() {
-            for inp in [c.to_string(), format!("x{c}y"), format!("{{{c}}}")] {
-                let _ = parse(&inp);
-            }
+    }
+
+    fn ams(inp: &str) -> Vec<Node> {
+        Parser::new(&[Package::Ams]).parse(inp).unwrap_or_else(|e| panic!("{inp}: {e}")).0
+    }
+
+    fn ams_one(inp: &str) -> Node {
+        let nodes = ams(inp);
+        assert_eq!(nodes.len(), 1, "{inp}: {nodes:?}");
+        nodes.into_iter().next().unwrap()
+    }
+
+    fn ams_err(inp: &str) -> ErrorKind {
+        Parser::new(&[Package::Ams]).parse(inp).expect_err(inp).kind
+    }
+
+    fn table_of(node: Node) -> Table {
+        match node.kind {
+            NodeKind::Table(t) => *t,
+            NodeKind::Style { mut body, .. } => table_of(body.remove(0)),
+            other => panic!("not a table: {other:?}"),
         }
-        for env in base_map::ENVIRONMENTS.keys() {
-            for inp in [
-                format!("\\begin{{{env}}}{{c}}a\\end{{{env}}}"),
-                format!("\\begin{{{env}}}[t]{{cc}}a&b\\\\c\\end{{{env}}}"),
-                format!("\\begin{{{env}}}{{l}}a"),
-            ] {
-                let _ = parse(&inp);
-            }
-        }
+    }
+
+    #[test]
+    fn packages() {
+        assert_eq!(Parser::default().packages(), &[Package::Base]);
+        assert_eq!(Parser::new(&[]).packages(), &[Package::Base]);
+        let parser = Parser::default().with_pkg(Package::Ams).with_pkg(Package::Ams).with_pkg(Package::Base);
+        assert_eq!(parser.packages(), &[Package::Base, Package::Ams]);
+        assert_eq!(Parser::new(&[Package::Ams]), parser);
+        let src = r"\theta_{накл} = \operatorname{arctg}\frac{H_{виз} - H_{цели}}{L_{гор}}";
+        assert_eq!(
+            Parser::default().parse(src).unwrap_err(),
+            ParseError { kind: ErrorKind::UnknownCommand("operatorname".into()), pos: 20 }
+        );
+        assert_eq!(ams(src).len(), 4);
+        assert!(matches!(ams_one(r"\frac{a}{b}").kind, NodeKind::Frac { .. }));
+    }
+
+    #[test]
+    #[should_panic(expected = "Physics")]
+    fn unimplemented_package() {
+        let _ = Parser::default().with_pkg(Package::Physics);
+    }
+
+    #[test]
+    fn operatorname() {
+        let node = ams_one(r"\operatorname{arctg}");
+        assert_eq!(node.atom, Some(AtomKind::Operator));
+        assert!(matches!(node.kind, NodeKind::Identifier { ref content, font: FontStyle::Normal } if content == "arctg"));
+        let node = ams_one(r"\operatorname{arg-max}");
+        assert!(matches!(node.kind, NodeKind::Identifier { ref content, .. } if content == "arg-max"));
+        assert!(matches!(ams_one(r"\operatorname*{argmax}_x").kind, NodeKind::UnderOver { .. }));
+        assert!(matches!(ams_one(r"\operatorname{lim}_x").kind, NodeKind::Script { .. }));
+        assert_eq!(ams(r"\operatorname{f}\limits").len(), 1);
+        let nodes = ams(r"\DeclareMathOperator{\tr}{tr}\tr A");
+        assert!(matches!(&nodes[0].kind, NodeKind::Identifier { content, .. } if content == "tr"));
+        assert!(matches!(ams(r"\DeclareMathOperator*\Max{max}\Max_x")[0].kind, NodeKind::UnderOver { .. }));
+    }
+
+    #[test]
+    fn ams_fractions() {
+        let NodeKind::Frac { open, close, thickness, .. } = ams_one(r"\binom{n}{k}").kind else { panic!() };
+        assert_eq!((open.as_deref(), close.as_deref(), thickness), (Some("("), Some(")"), Some(Length::em(0.0))));
+        let NodeKind::Style { style: MathStyle::Display, body } = ams_one(r"\dfrac{1}{2}").kind else { panic!() };
+        assert!(matches!(body[0].kind, NodeKind::Frac { .. }));
+        assert!(matches!(ams_one(r"\tbinom{1}{2}").kind, NodeKind::Style { style: MathStyle::Text, .. }));
+        let NodeKind::Frac { open, thickness, .. } = ams_one(r"\genfrac{[}{]}{2pt}{}{a}{b}").kind else { panic!() };
+        assert_eq!((open.as_deref(), thickness), (Some("["), Some(Length { value: 2.0, unit: Unit::Pt })));
+        assert!(matches!(ams_one(r"\cfrac[l]{1}{x}").kind, NodeKind::Frac { align: Some(Align::Left), .. }));
+        assert_eq!(ams_err(r"\cfrac[c]{1}{x}"), ErrorKind::IllegalAlign(r"\cfrac".into()));
+        assert_eq!(ams_err(r"\genfrac{}{}{}{5}{a}{b}"), ErrorKind::BadMathStyle(r"\genfrac".into()));
+    }
+
+    #[test]
+    fn arrows_and_scripts() {
+        let node = ams_one(r"\xrightarrow[a]{b}");
+        assert_eq!(node.atom, Some(AtomKind::Relation));
+        assert!(matches!(node.kind, NodeKind::UnderOver { under: Some(_), over: Some(_), .. }));
+        let node = ams_one(r"\sideset{_1^2}{_3^4}\sum");
+        let NodeKind::Op { body, limits: true, .. } = node.kind else { panic!() };
+        assert!(matches!(body[0].kind, NodeKind::Multiscripts { pre_sub: Some(_), pre_sup: Some(_), post_sub: Some(_), post_sup: Some(_), .. }));
+        let NodeKind::Op { body, .. } = ams_one(r"\sideset{}{'}\sum").kind else { panic!() };
+        assert!(matches!(body[0].kind, NodeKind::Script { .. }));
+        assert!(matches!(ams_one(r"\sideset{_1^2}{}\sum_a^b").kind, NodeKind::UnderOver { .. }));
+        assert!(ams(r"\idotsint").len() > 1);
+        assert!(matches!(ams_one(r"\iiiint").kind, NodeKind::Operator { ref content, .. } if content == "\u{2A0C}"));
+        assert!(matches!(ams_one(r"\lvert").atom, Some(AtomKind::Open)));
+    }
+
+    #[test]
+    fn ams_environments() {
+        let t = table_of(ams_one(r"\begin{align}a&=b\\c&=d&e&=f\tag{x}\end{align}"));
+        assert!(t.numbered);
+        assert_eq!(t.columns.iter().map(|c| c.align).collect::<Vec<_>>(), [Align::Right, Align::Left, Align::Right, Align::Left]);
+        assert!(t.rows[1].iter().any(|cell| text_of(cell).contains("Tag")));
+        let t = table_of(ams_one(r"\begin{pmatrix}1&2\\3&4\end{pmatrix}"));
+        assert_eq!((t.open.as_deref(), t.close.as_deref(), t.rows.len()), (Some("("), Some(")"), 2));
+        let t = table_of(ams_one(r"\begin{cases}1&x\\0&y\end{cases}"));
+        assert_eq!((t.open.as_deref(), t.close), (Some("{"), None));
+        assert!(matches!(ams_one(r"\begin{smallmatrix}a\end{smallmatrix}").kind, NodeKind::Style { style: MathStyle::Script, .. }));
+        let t = table_of(ams_one(r"\begin{alignat}{2}a&=b&c&=d\end{alignat}"));
+        assert_eq!(t.columns.len(), 4);
+        assert_eq!(table_of(ams_one(r"\begin{aligned}[t]a&=b\end{aligned}")).valign, Some(Align::Top));
+        let t = table_of(ams_one(r"\begin{multline}a\\\shoveleft b\\c\end{multline}"));
+        assert!(t.multline && t.full_width);
+        assert!(matches!(t.rows[1][0].kind, NodeKind::Row(ref cell) if matches!(cell[0].kind, NodeKind::Shove(Align::Left))));
+        assert_eq!(table_of(ams_one(r"\begin{flalign}a&=b&c&=d\end{flalign}")).rows[0].len(), 5);
+        assert_eq!(table_of(ams_one(r"\begin{xalignat}{2}a&=b\end{xalignat}")).rows[0].len(), 7);
+        assert!(matches!(ams_one(r"\begin{equation*}x\end{equation*}").kind, NodeKind::Equation { numbered: false, .. }));
+        assert_eq!(ams_err(r"\begin{alignat}{x}a\end{alignat}"), ErrorKind::PositiveIntegerArg(r"\begin{alignat}".into()));
+        assert_eq!(ams_err(r"\shoveleft a"), ErrorKind::CommandOnlyAllowedInEnv(r"\shoveleft".into(), "multline".into()));
+        assert_eq!(ams_err(r"\begin{multline}a\shoveright b\end{multline}"), ErrorKind::CommandAtBeginningOfLine(r"\shoveright".into()));
+        assert_eq!(ams_err(r"\begin{multline}a&b\end{multline}"), ErrorKind::ExtraAlignTab);
+        assert_eq!(ams_err(r"x\tag{1}\tag{2}"), ErrorKind::MultipleCommand(r"\tag".into()));
     }
 
     #[cfg(feature = "mathml")]
@@ -460,11 +627,18 @@ mod test {
 
         //let a = parse("\\int_{0}^{\\infty} e^{-x^2} \\, dx = \\frac{\\sqrt{\\pi}}{2}").unwrap();
         //let a = parse("\\sum_{i=1}^{n} \\frac{n(n+1)}{2}").unwrap();
-        let a = parse(r"\fbox{abc}").unwrap();
-        let b = MathML::new();
-        let c = b.render(&a);
-        if let Ok(s) = c {
-            println!("{s:?}")
+        let a = Parser::new(&[Package::Ams]).parse(r"\theta_{накл} = \operatorname{arctg}\frac{H_{виз} - H_{цели}}{L_{гор}}");
+        match a {
+            Ok(a) => {
+                let b = MathML::new();
+                let c = b.render(&a);
+                println!("{c:?}");
+            }, 
+            Err(e) => {
+                println!("{e:?}");
+            }
+
         }
+        
     }
 }

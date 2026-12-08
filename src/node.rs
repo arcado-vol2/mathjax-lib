@@ -162,6 +162,11 @@ pub struct Table {
     pub numbered: bool,
     pub tag_left: bool,
     pub valign: Option<Align>,
+    /// `multline`: the first row is left aligned and the last one right aligned.
+    pub multline: bool,
+    pub full_width: bool,
+    /// Per-row alignment from `\shoveleft` and `\shoveright`.
+    pub row_align: Vec<Option<Align>>,
 }
 
 impl Default for Table {
@@ -182,6 +187,9 @@ impl Default for Table {
             numbered: false,
             tag_left: false,
             valign: None,
+            multline: false,
+            full_width: false,
+            row_align: Vec::new(),
         }
     }
 }
@@ -244,6 +252,8 @@ pub enum NodeKind {
         thickness: Option<Length>,
         open: Option<Cow<'static, str>>,
         close: Option<Cow<'static, str>>,
+        /// Alignment of numerator and denominator, from `\cfrac[l]` and `\cfrac[r]`.
+        align: Option<Align>,
     },
     Root {
         radicand: Box<Node>,
@@ -255,6 +265,14 @@ pub enum NodeKind {
         base: Box<Node>,
         sub: Option<Box<Node>>,
         sup: Option<Box<Node>>,
+    },
+    /// Scripts on both sides of the base, from `\sideset`.
+    Multiscripts {
+        base: Box<Node>,
+        pre_sub: Option<Box<Node>>,
+        pre_sup: Option<Box<Node>>,
+        post_sub: Option<Box<Node>>,
+        post_sup: Option<Box<Node>>,
     },
     UnderOver {
         base: Box<Node>,
@@ -348,6 +366,13 @@ pub enum NodeKind {
         eq: bool,
     },
     NoTag,
+    /// `\tag{text}`; with `star` the text is shown without parentheses.
+    Tag {
+        text: String,
+        star: bool,
+    },
+    /// Row marker inside `multline`, from `\shoveleft` and `\shoveright`.
+    Shove(Align),
     /// Raw MathML token from `\mmlToken`.
     Token {
         tag: String,

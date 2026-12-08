@@ -197,9 +197,9 @@ fn value(tokens: &[Tok], pos: &mut usize) -> Result<Js, String> {
             "true" => Js::Bool(true),
             "false" => Js::Bool(false),
             "null" | "undefined" => Js::Null,
-            _ => match w.parse::<f64>() {
-                Ok(n) => Js::Num(n),
-                Err(_) => Js::Const(w.clone()),
+            _ => match w.strip_prefix("0x").map_or_else(|| w.parse::<f64>().ok(), |h| u32::from_str_radix(h, 16).ok().map(f64::from)) {
+                Some(n) => Js::Num(n),
+                None => Js::Const(w.clone()),
             },
         },
         Tok::Punct(c) => return Err(format!("unexpected `{c}` in JS literal")),
