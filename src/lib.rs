@@ -76,9 +76,63 @@ impl From<token::TokenizationError> for ParseError {
     }
 }
 
+impl fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Token(kind) => f.write_str(match kind {
+                TokenizationErrorKind::NotUsedEscape => "Backslash at end of input is not followed by a command name",
+                TokenizationErrorKind::MissingArgument => "Missing argument",
+                TokenizationErrorKind::MissingCloseBrace => "Missing close brace",
+                TokenizationErrorKind::MissingVerbDelimiter => r"Missing closing delimiter for \verb",
+                TokenizationErrorKind::ExtraCloseBrace => "Extra close brace or missing open brace",
+                TokenizationErrorKind::MacroLoop => {
+                    "Maximum macro substitution count exceeded; is there a recursive macro call?"
+                }
+                TokenizationErrorKind::BufferOverflow => "Macro expansion exceeded the maximum buffer size",
+                TokenizationErrorKind::BadMacroName => "Illegal macro name",
+                TokenizationErrorKind::BadParam => "Illegal or out-of-order macro parameter",
+                TokenizationErrorKind::DelimiterNotFound => "Use of macro does not match its definition",
+            }),
+            Self::UnknownCommand(name) => write!(f, r"Undefined control sequence \{name}"),
+            Self::UnknownEnvironment(name) => write!(f, "Unknown environment `{name}`"),
+            Self::InvalidEnvironment(name) => write!(f, "Invalid environment name `{name}`"),
+            Self::EnvironmentMismatch(begin, end) => write!(f, r"\begin{{{begin}}} ended with \end{{{end}}}"),
+            Self::MissingEnd(name) => write!(f, r"Missing \end{{{name}}}"),
+            Self::Misplaced(what) => write!(f, "Misplaced {what}"),
+            Self::MissingArgument => f.write_str("Missing argument"),
+            Self::MissingCloseBrace => f.write_str("Missing close brace"),
+            Self::MissingCloseBracket => f.write_str("Missing close bracket"),
+            Self::ExtraCloseBrace => f.write_str("Extra close brace or missing open brace"),
+            Self::MissingDelimiter => f.write_str("Missing or unrecognized delimiter"),
+            Self::MissingRight => f.write_str(r"Missing \right"),
+            Self::MissingMathClose => f.write_str("Missing closing math delimiter"),
+            Self::DoubleExponent => f.write_str("Double exponent: use braces to clarify"),
+            Self::DoubleSubscripts => f.write_str("Double subscripts: use braces to clarify"),
+            Self::DoubleExponentPrime => f.write_str("Prime causes double exponent: use braces to clarify"),
+            Self::AmbiguousInfix => f.write_str("Ambiguous use of infix operator: use braces to clarify"),
+            Self::MisplacedLimits => f.write_str(r"\limits and \nolimits are allowed only on operators"),
+            Self::MultipleMoveRoot => f.write_str(r"Multiple use of \uproot or \leftroot"),
+            Self::IntegerArg => f.write_str("Argument must be an integer"),
+            Self::CantUseHash => f.write_str("You can`t use `macro parameter character #` in math mode"),
+            Self::ExtraAlignTab => f.write_str("Extra alignment tab"),
+            Self::BadDimension(s) => write!(f, "`{s}` is not a valid dimension"),
+            Self::BadAlignment(s) => write!(f, "Invalid alignment `{s}`"),
+            Self::BadColumn(s) => write!(f, "Invalid column specification `{s}`"),
+            Self::NotMathMLToken(tag) => write!(f, "`{tag}` is not a MathML token element"),
+            Self::InvalidMathMLAttr(attr) => write!(f, "Invalid MathML attribute `{attr}`"),
+            Self::PositiveIntegerArg(cmd) => write!(f, "Argument to {cmd} must be a positive integer"),
+            Self::BadMathStyle(cmd) => write!(f, "Bad math style for {cmd}"),
+            Self::IllegalAlign(cmd) => write!(f, "Illegal alignment specified in {cmd}"),
+            Self::MultipleCommand(cmd) => write!(f, "Multiple {cmd}"),
+            Self::CommandOnlyAllowedInEnv(cmd, env) => write!(f, "{cmd} is only allowed in the {env} environment"),
+            Self::CommandAtBeginningOfLine(cmd) => write!(f, "{cmd} must come at the beginning of the line"),
+        }
+    }
+}
+
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?} at byte {}", self.kind, self.pos)
+        write!(f, "{} at byte {}", self.kind, self.pos)
     }
 }
 
