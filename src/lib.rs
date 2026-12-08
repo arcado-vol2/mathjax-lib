@@ -132,7 +132,7 @@ impl fmt::Display for ErrorKind {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at byte {}", self.kind, self.pos)
+        write!(f, "{}", self.kind)
     }
 }
 
