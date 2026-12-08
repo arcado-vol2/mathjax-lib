@@ -1,9 +1,10 @@
-use crate::base_map::*;
 use crate::node::*;
+use crate::packages::Tables;
 use crate::token::*;
 use crate::{ErrorKind, ParseError};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,6 +16,7 @@ pub enum Arg {
     Atom(AtomKind),
     Font(FontStyle),
     Break(LineBreak),
+    Align(Align),
 }
 
 pub fn str_arg(args: &[Arg], i: usize) -> Option<&'static str> {
@@ -43,12 +45,12 @@ pub fn font_arg(args: &[Arg], i: usize) -> Option<FontStyle> {
 }
 
 pub struct Handler {
-    pub run: fn(&mut Parser, &mut Vec<Node>, &str, &'static [Arg]) -> Result<Flow, ParseError>,
+    pub run: fn(&mut TexParser, &mut Vec<Node>, &str, &'static [Arg]) -> Result<Flow, ParseError>,
     pub args: &'static [Arg],
 }
 
 pub struct EnvHandler {
-    pub run: fn(&mut Parser, &str, &'static [Arg]) -> Result<Node, ParseError>,
+    pub run: fn(&mut TexParser, &str, &'static [Arg]) -> Result<Node, ParseError>,
     pub args: &'static [Arg],
 }
 
@@ -99,12 +101,18 @@ pub struct Env {
     pub font: Option<FontStyle>,
     pub italic_font: Option<FontStyle>,
     pub multi_letter: bool,
+    /// `-` and `*` are letters, as inside `\operatorname`.
+    pub operator_letters: bool,
     pub in_table: bool,
+    /// Inside `multline`, where `\shoveleft` and `\shoveright` are allowed.
+    pub multline: bool,
     pub hsize: Option<Length>,
 }
 
-pub struct Parser {
+pub struct TexParser {
     pub reader: Reader,
+    /// Packages in the order they were added; later ones take precedence.
+    pub packages: Rc<[&'static Tables]>,
     pub pos: usize,
     pub env: Env,
     pub in_root: bool,
@@ -135,10 +143,11 @@ pub fn operator(content: impl Into<Cow<'static, str>>, stretchy: bool) -> Node {
     })
 }
 
-impl Parser {
-    pub fn new(src: &str) -> Self {
+impl TexParser {
+    pub fn new(src: &str, packages: Rc<[&'static Tables]>) -> Self {
         Self {
             reader: Reader::new(src),
+            packages,
             pos: 0,
             env: Env::default(),
             in_root: false,
@@ -155,8 +164,36 @@ impl Parser {
             pos: self.pos,
             env: Env { in_table: false, ..self.env.clone() },
             column_types: self.column_types.clone(),
-            ..Self::new("")
+            ..Self::new("", self.packages.clone())
         }
+    }
+
+    fn lookup<T>(&self, find: impl Fn(&'static Tables) -> Option<&'static T>) -> Option<&'static T> {
+        self.packages.iter().rev().find_map(|tables| find(tables))
+    }
+
+    pub fn symbol(&self, name: &str) -> Option<&'static Node> {
+        self.lookup(|t| t.symbols.get(name))
+    }
+
+    pub fn macro_handler(&self, name: &str) -> Option<&'static Handler> {
+        self.lookup(|t| t.macros.get(name))
+    }
+
+    pub fn delimiter_entry(&self, key: &str) -> Option<&'static Delimiter> {
+        self.lookup(|t| t.delimiters.get(key))
+    }
+
+    pub fn environment(&self, name: &str) -> Option<&'static EnvHandler> {
+        self.lookup(|t| t.environments.get(name))
+    }
+
+    pub fn special(&self, c: char) -> Option<&'static Handler> {
+        self.lookup(|t| t.special.get(&c))
+    }
+
+    pub fn not_remap(&self, content: &str) -> Option<&'static str> {
+        self.lookup(|t| t.not_remap.get(content)).copied()
     }
 
     pub fn error(&self, kind: ErrorKind) -> ParseError {
@@ -245,6 +282,7 @@ impl Parser {
                 thickness,
                 open,
                 close,
+                align: None,
             })];
         }
         Ok((list, stop))
@@ -257,7 +295,7 @@ impl Parser {
             Lexeme::Space => Flow::Continue,
             Lexeme::Word(name) => self.command(list, &name)?,
             Lexeme::Control(c) => self.command(list, &c.to_string())?,
-            Lexeme::Char(code, c) => match SPECIAL.get(&c) {
+            Lexeme::Char(code, c) => match self.special(c) {
                 Some(handler) => (handler.run)(self, list, &c.to_string(), handler.args)?,
                 None => {
                     list.push(self.char_node(code, c, true)?);
@@ -274,7 +312,7 @@ impl Parser {
     }
 
     fn command(&mut self, list: &mut Vec<Node>, name: &str) -> Result<Flow, ParseError> {
-        if let Some(symbol) = SYMBOLS.get(name) {
+        if let Some(symbol) = self.symbol(name) {
             let mut node = symbol.clone();
             node.raw_pos = self.pos;
             if let NodeKind::Identifier { font, .. } = &mut node.kind {
@@ -286,10 +324,10 @@ impl Parser {
             list.push(node);
             return Ok(Flow::Continue);
         }
-        if let Some(handler) = MACROS.get(name) {
+        if let Some(handler) = self.macro_handler(name) {
             return (handler.run)(self, list, name, handler.args);
         }
-        if let Some(delimiter) = DELIMITERS.get(format!("\\{name}").as_str()) {
+        if let Some(delimiter) = self.delimiter_entry(&format!("\\{name}")) {
             let mut node = operator(delimiter.content, false);
             node.atom = delimiter.atom;
             list.push(node);
@@ -307,11 +345,11 @@ impl Parser {
                 _ => None,
             })
         };
-        if code == Code::Letter {
+        if code == Code::Letter || self.env.operator_letters && matches!(c, '-' | '*') {
             let mut content = c.to_string();
             while merge && self.env.multi_letter {
                 match next_char(self)? {
-                    Some(ch) if ch.is_ascii_alphabetic() => {
+                    Some(ch) if ch.is_ascii_alphabetic() || self.env.operator_letters && (ch.is_ascii_digit() || matches!(ch, '-' | '*')) => {
                         content.push(ch);
                         self.reader.next_expanded()?;
                     }
@@ -340,7 +378,7 @@ impl Parser {
             let font = self.env.font.unwrap_or(FontStyle::Normal);
             return Ok(Node::new(NodeKind::Number { content: content.into(), font }));
         }
-        if let Some(delimiter) = DELIMITERS.get(c.to_string().as_str()) {
+        if let Some(delimiter) = self.delimiter_entry(c.to_string().as_str()) {
             let mut node = operator(delimiter.content, false);
             node.atom = delimiter.atom;
             return Ok(node);
@@ -360,7 +398,7 @@ impl Parser {
     pub fn parse_arg(&mut self) -> Result<Node, ParseError> {
         let lexeme = self.next()?.ok_or_else(|| self.error(ErrorKind::MissingArgument))?;
         if let Lexeme::Char(code, c) = lexeme
-            && !SPECIAL.contains_key(&c)
+            && self.special(c).is_none()
         {
             let mut node = self.char_node(code, c, false)?;
             node.raw_pos = self.pos;
@@ -414,6 +452,17 @@ impl Parser {
         Ok(self.reader.read_optional()?.map(|toks| toks_to_string(&toks)))
     }
 
+    /// Reads the optional `[t]`, `[b]` or `[c]` vertical alignment of an array.
+    pub fn optional_valign(&mut self) -> Result<Option<Align>, ParseError> {
+        match self.optional_text()?.as_deref().map(str::trim) {
+            Some("t") => Ok(Some(Align::Top)),
+            Some("b") => Ok(Some(Align::Bottom)),
+            Some("c" | "m") => Ok(Some(Align::Center)),
+            None => Ok(None),
+            Some(other) => Err(self.error(ErrorKind::BadAlignment(other.into()))),
+        }
+    }
+
     pub fn length(&self, s: &str) -> Result<Length, ParseError> {
         Length::parse(s).ok_or_else(|| self.error(ErrorKind::BadDimension(s.into())))
     }
@@ -444,7 +493,7 @@ impl Parser {
             Lexeme::Control(c) => format!("\\{c}"),
             Lexeme::Space => String::new(),
         };
-        let delimiter = DELIMITERS.get(key.as_str()).ok_or_else(|| missing(self))?;
+        let delimiter = self.delimiter_entry(&key).ok_or_else(|| missing(self))?;
         if braced && self.next()? != Some(Lexeme::Char(Code::GEnd, '}')) {
             return Err(self.error(ErrorKind::MissingCloseBrace));
         }

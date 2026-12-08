@@ -3,6 +3,7 @@
 
 use crate::handlers;
 use crate::node::*;
+use crate::packages::Tables;
 use crate::parser::*;
 use std::borrow::Cow;
 
@@ -850,4 +851,13 @@ pub(crate) static ENVIRONMENTS: phf::Map<&'static str, EnvHandler> = ::phf::Map 
         ("displaymath", EnvHandler { run: handlers::equation, args: &[Arg::Bool(false)] }),
         ("math", EnvHandler { run: handlers::equation, args: &[Arg::Bool(false), Arg::Bool(false)] }),
     ],
+};
+
+pub(crate) static TABLES: Tables = Tables {
+    symbols: &SYMBOLS,
+    delimiters: &DELIMITERS,
+    not_remap: &NOT_REMAP,
+    special: &SPECIAL,
+    macros: &MACROS,
+    environments: &ENVIRONMENTS,
 };
