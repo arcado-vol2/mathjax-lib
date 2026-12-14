@@ -4,66 +4,9 @@
 use mathjax_lib::{MathML, Package, Parser, Render, STIX_TWO_MATH, font_face_css};
 use std::fmt::Write;
 
-const FORMULAS: &[(&str, bool)] = &[
-    ("x", false),
-    ("f(x)=x^2+1", false),
-    ("a+b-c=d, \\quad -a\\cdot b", false),
-    ("\\frac{1}{2}", false),
-    ("\\frac{a+b}{c}+{\\textstyle\\frac{a}{b}}", false),
-    ("\\frac{\\frac{1}{x}+1}{y-1}", false),
-    ("{a \\over b}\\quad{n \\choose k}\\quad{a \\atop b}", false),
-    ("\\sqrt{x}\\quad\\sqrt[3]{x+1}\\quad\\sqrt{\\frac{a}{b}}", false),
-    ("\\sqrt[\\uproot{3}\\leftroot{-2}n]{x}", false),
-    ("x_1^2\\quad x_{i,j}\\quad e^{-x^2}\\quad x^{y^{z^w}}\\quad f''", false),
-    ("\\sum_{i=1}^{n} i^2", false),
-    ("\\sum_{i=1}^{n} i^2", true),
-    ("\\int_0^\\infty e^{-x}\\,dx\\quad\\oint_C f", false),
-    ("\\lim_{x\\to 0}\\frac{\\sin x}{x}", false),
-    ("\\lim_{x\\to 0}\\frac{\\sin x}{x}", true),
-    ("\\prod_{k=1}^{m} a_k\\quad\\bigcup_{i} A_i", false),
-    ("\\hat{x}\\,\\bar{y}\\,\\vec{v}\\,\\tilde{a}\\,\\dot{x}\\,\\ddot{x}", false),
-    ("\\widehat{xyz}\\quad\\widetilde{ab}\\quad\\overline{a+b}\\quad\\underline{c}", false),
-    ("\\overbrace{a+b}^{n}\\quad\\underbrace{c+d}_{m}", false),
-    ("\\left(\\frac{a}{b}\\right)\\left[\\int_0^1 f\\right]\\left\\{x\\middle|x>0\\right\\}", false),
-    ("\\big(\\Big(\\bigg(\\Bigg(x\\Bigg)\\bigg)\\Big)\\big)", false),
-    ("\\left.\\frac{df}{dx}\\right|_{x=0}", false),
-    ("\\matrix{a&b\\cr c&d}\\quad\\pmatrix{1&2\\cr 3&4}", false),
-    ("\\cases{x & x>0\\cr -x & \\text{otherwise}}", false),
-    ("\\begin{array}{c|cc}\\hline a&b&c\\\\\\hline d&e&f\\\\\\hline\\end{array}", false),
-    ("\\begin{array}{c:c}a&b\\\\\\hdashline c&d\\end{array}", false),
-    ("\\begin{array}[t]{c}1\\\\2\\end{array}x\\begin{array}[b]{c}1\\\\2\\end{array}", false),
-    ("\\matrix{\\hfill a&b\\hfill\\cr ccc&ddd}", false),
-    ("\\begin{eqnarray}a&=&b+c\\label{e1}\\\\d&=&e\\nonumber\\\\f&=&g\\end{eqnarray}", false),
-    ("\\begin{equation}E=mc^2\\label{em}\\end{equation}", false),
-    ("\\eqalign{a&=b+c\\cr d&=e}\\quad\\displaylines{a\\cr bbb}", false),
-    ("\\fbox{a+b}\\quad\\boxed{x^2}\\quad\\framebox[3em][l]{x}\\quad\\makebox[3em][r]{y}", false),
-    ("\\vcenter{x}\\quad\\parbox[m]{4em}{text}", false),
-    ("\\phantom{x}a\\quad\\hphantom{xx}b\\quad\\vphantom{\\frac12}c\\quad\\smash{\\frac12}", false),
-    ("\\llap{xx}y\\quad\\rlap{xx}y\\quad\\raise 3pt x\\lower 3pt y\\quad\\moveleft 3pt x", false),
-    ("\\rule{1em}{0.5em}\\quad\\rule[-2pt]{2em}{1pt}\\quad\\Space{1em}{1em}{1em}x", false),
-    ("a\\,b\\:c\\;d\\quad e\\qquad f\\!g\\kern-3pt h", false),
-    ("\\mathchoice{D}{T}{S}{SS}\\quad x^{\\mathchoice{D}{T}{S}{SS}}", false),
-    ("\\displaystyle\\frac12\\textstyle\\frac12\\scriptstyle x\\scriptscriptstyle y", false),
-    ("\\tiny a\\small b\\large c\\Large d\\Huge e", false),
-    ("\\not=\\quad\\not\\subset\\quad\\not{ab}", false),
-    ("\\text{if } x>0,\\ \\textbf{bold}\\ \\textit{it}", false),
-    ("\\mathbf{A}\\mathbb{R}\\mathfrak{g}\\mathcal{L}\\mathsf{s}\\mathtt{t}\\mathit{fi}", false),
-    ("\\alpha\\beta\\Gamma\\Delta\\partial\\nabla\\infty\\hbar", false),
-    ("\\mmlToken{mi}[mathvariant=\"bold\"]{x}\\mmlToken{mo}{+}\\mmlToken{mspace}[width=\"1em\"]{}y", false),
-    ("a\\nonscript\\;b\\quad x^{a\\nonscript\\;b}", false),
-    ("a+b\\\\c+d+e", false),
-    ("\\begin{indentalign}[1em][2em]{l}aaa\\\\bb\\\\c\\end{indentalign}", false),
-    ("\\stackrel{def}{=}\\quad\\overset{a}{b}\\quad\\underset{c}{d}\\quad\\buildrel a \\over \\rightarrow", false),
-    ("\\mathop{\\rm lim}\\limits_{n}x_n\\quad\\sin x\\cos y\\quad\\log_2 n\\quad x\\bmod y\\quad\\pmod{n}", false),
-    ("\\matrix{\\breakAlign{c}{t}a&\\frac{1}{2}}", false),
-    ("\\ref{e1}, \\ref{em}, \\ref{none}", false),
-    ("\\theta = \\operatorname{arctg}\\frac{a}{b}\\quad\\operatorname*{argmax}_x f(x)", false),
-    ("\\binom{n}{k}\\quad\\dfrac{1}{2}\\quad\\cfrac[l]{1}{1+\\cfrac{1}{x}}", false),
-    ("A\\xrightarrow[below]{above}B\\quad\\sideset{_1^2}{_3^4}\\sum_{k}", false),
-    ("\\begin{align}a&=b\\\\c&=d\\tag{*}\\end{align}", false),
-    ("\\begin{pmatrix}1&2\\\\3&4\\end{pmatrix}\\begin{cases}1&x>0\\\\0&x\\le0\\end{cases}", false),
-    ("\\begin{multline}a+b\\\\\\shoveleft{c}+d\\\\e+f\\end{multline}", false),
-];
+#[path = "common/formulas.rs"]
+mod formulas;
+use formulas::FORMULAS;
 
 fn main() {
     let mut rows = String::new();
@@ -73,13 +16,14 @@ fn main() {
         let cells = match parser.parse(tex) {
             Ok(nodes) => match renderer.render(&nodes) {
                 Ok(r) => {
+                    let size = r.size.expect("MathML always has a size");
                     let missing: String = r.missing.iter().map(|c| format!("U+{:04X} ", *c as u32)).collect();
                     format!(
                         "<td class=\"f\">{0}</td><td class=\"f nat\">{0}</td><td class=\"pred\">{1:.4} × {2:.4} + {3:.4}{4}</td><td class=\"outer\"></td><td class=\"natural\"></td>",
                         r.data,
-                        r.width,
-                        r.height,
-                        r.depth,
+                        size.width,
+                        size.height,
+                        size.depth,
                         if missing.is_empty() { String::new() } else { format!("<br><b>нет глифов: {missing}</b>") }
                     )
                 }

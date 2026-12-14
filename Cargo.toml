@@ -7,14 +7,22 @@ edition = "2024"
 phf = { version = "0.14.0", features = ["macros"] }
 ttf-parser = { version = "0.25.1", optional = true }
 
+[dev-dependencies]
+zip = { version = "2", default-features = false }
+
 [features]
 custom = []
 mathml = []
+omml = []
 otf = ["custom", "dep:ttf-parser"]
 
 [[example]]
 name = "compare"
 required-features = ["mathml"]
+
+[[example]]
+name = "omml"
+required-features = ["omml"]
 
 [workspace]
 members = ["xtask"]

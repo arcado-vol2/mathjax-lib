@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 pub use packages::Package;
 
-pub use render::{Render, RenderError, Rendered};
+pub use render::{Render, RenderError, Rendered, Size};
 pub use token::TokenizationErrorKind;
 
 #[cfg(feature = "custom")]
@@ -24,6 +24,8 @@ pub use render::font::{STIX_TWO_MATH, font_face_css};
 pub use render::font::OtfFont;
 #[cfg(feature = "mathml")]
 pub use render::mathml::MathML;
+#[cfg(feature = "omml")]
+pub use render::omml::{OMML, OmmlHost};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ErrorKind {
@@ -140,7 +142,7 @@ impl std::error::Error for ParseError {}
 
 /// A parsed formula, ready to be passed to a [`Render`] implementation.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(any(feature = "custom", feature = "mathml")), allow(dead_code))]
+#[cfg_attr(not(any(feature = "custom", feature = "mathml", feature = "omml")), allow(dead_code))]
 pub struct Formula(pub(crate) Vec<node::Node>);
 
 #[cfg(feature = "custom")]
@@ -300,6 +302,17 @@ mod test {
         assert!(matches!(&nodes[4].kind, NodeKind::Number { content, .. } if content == "12.5"));
         assert_eq!(text_of(&nodes[6]), "⟨");
         assert!(matches!(one("-"), NodeKind::Operator { content, .. } if content == "\u{2212}"));
+    }
+
+    #[test]
+    fn plain_chars_are_not_delimiters() {
+        let text = |inp: &str| parse_ok(inp).iter().map(text_of).collect::<String>();
+        assert_eq!(text("a<b>c/d."), "a<b>c/d.");
+        assert_eq!(text("([x])"), "([x])");
+        assert!(matches!(one(r"\not<"), NodeKind::Operator { content, .. } if content == "≮"));
+        let NodeKind::Fenced { open, close, .. } = one(r"\left<x\right>") else { panic!() };
+        assert_eq!((open.as_deref(), close.as_deref()), (Some("⟨"), Some("⟩")));
+        assert!(matches!(one(r"\big<"), NodeKind::BigDelimiter { content: Some(c), .. } if c == "⟨"));
     }
 
     #[test]

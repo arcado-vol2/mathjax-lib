@@ -378,11 +378,6 @@ impl TexParser {
             let font = self.env.font.unwrap_or(FontStyle::Normal);
             return Ok(Node::new(NodeKind::Number { content: content.into(), font }));
         }
-        if let Some(delimiter) = self.delimiter_entry(c.to_string().as_str()) {
-            let mut node = operator(delimiter.content, false);
-            node.atom = delimiter.atom;
-            return Ok(node);
-        }
         Ok(operator(
             match c {
                 '-' => "\u{2212}".to_string(),
